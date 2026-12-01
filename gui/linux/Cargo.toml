@@ -142,6 +142,7 @@ assets = [
 [package.metadata.generate-rpm]
 name = "phonelink"
 pre_uninstall_script = "packaging/rpm/pre_uninstall.sh"
+post_install_script = "packaging/rpm/post_install.sh"
 # Built on Debian 12, where reading the binary's libraries would name Debian's own library versions.
 auto-req = "no"
 assets = [

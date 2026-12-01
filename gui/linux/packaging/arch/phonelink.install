@@ -1,3 +1,7 @@
 pre_remove() {
     pkill -TERM -x phonelink-linux || true
 }
+
+post_upgrade() {
+    pkill -TERM -x phonelink-linux || true
+}
