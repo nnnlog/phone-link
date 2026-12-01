@@ -98,6 +98,11 @@ impl FakeAg {
         self.state.lock_or_panic().commands.clone()
     }
 
+    /// Whether the computer's channel is open.
+    pub fn channel_open(&self) -> bool {
+        self.state.lock_or_panic().channel_open
+    }
+
     /// The service UUIDs the computer opened channels to.
     pub fn opened(&self) -> Vec<String> {
         self.state.lock_or_panic().opened.clone()

@@ -175,6 +175,8 @@ struct Inner {
     ag_features: u32,
     book: CallBook,
     voice: VoiceState,
+    /// The engine stopped ([`CallControl::shut_down`]): no connection is set up again.
+    shut_down: bool,
 }
 
 /// Call control's handle.
@@ -292,6 +294,13 @@ impl CallControl {
     /// The app came to the foreground: a failed or lost connection is set up again.
     pub fn foreground(self: &Arc<Self>) {
         self.spawn_setup(Trigger::AfterFailure);
+    }
+
+    /// The engine stops (the app quits, or the account is removed): the connection closes, its
+    /// channel's reader ends, and no setup runs again.
+    pub fn shut_down(&self) {
+        self.inner.lock_or_recover().shut_down = true;
+        self.close("the engine stopped");
     }
 
     /// The user's *Connect* / *Try Again*: runs the setup and waits for it.
@@ -437,6 +446,9 @@ impl CallControl {
     /// service-level connection.
     async fn run_setup(self: &Arc<Self>, trigger: Trigger) -> ControlStatus {
         let _slot = self.setup.lock().await;
+        if self.inner.lock_or_recover().shut_down {
+            return ControlStatus::Off;
+        }
 
         let selected = self.selected().ok();
         let wanted = selected.as_ref().is_some_and(|(phone, record)| self.gates(phone, record));
@@ -502,6 +514,12 @@ impl CallControl {
 
         let generation = {
             let mut inner = self.inner.lock_or_recover();
+            // The engine stopped while the channel opened.
+            if inner.shut_down {
+                drop(inner);
+                link.close();
+                return ControlStatus::Off;
+            }
             inner.generation += 1;
             inner.link = Some(link.clone());
             inner.indicators = connection.indicators;

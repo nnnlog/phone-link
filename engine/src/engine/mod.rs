@@ -469,10 +469,15 @@ impl EngineCore {
         self.phone().is_some_and(|p| self.sessions.is_connected(&p))
     }
 
-    /// Ends the phone session: cancels in-flight connects, as the disconnect trigger does, then
-    /// `/PlatformDisconnectRequest` and the hub connection.
+    /// Ends the phone session: closes call control's Bluetooth connection for good (its channel's
+    /// reader is a blocking task the runtime's shutdown would otherwise wait on), cancels in-flight
+    /// connects, as the disconnect trigger does, then `/PlatformDisconnectRequest` and the hub
+    /// connection.
     pub async fn stop(&self) {
         info!("engine stopping; in-flight connects are canceled and the phone disconnected");
+        if let Some(features) = self.features() {
+            features.calling.control().shut_down();
+        }
         self.app.cancel_connects();
         if let Some(phone) = self.phone() {
             self.sessions.disconnect(&phone, CdehStop::SessionLoopEnded.trace()).await;
