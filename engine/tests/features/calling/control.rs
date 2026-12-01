@@ -5,9 +5,11 @@
 use crate::support::app_world;
 use crate::support::calling_world;
 use crate::support::common::eventually;
+use crate::support::session_log;
 
 use app_world::*;
 use calling_world::*;
+use phonelink_engine::app::{ConnectKind, ConnectSendResult};
 use phonelink_engine::features::bluetooth::RfcommError;
 use phonelink_engine::features::calling::control::{
     AG_SERVICE_UUID, CallRole, CallStatus, CallView, ControlError, ControlStatus, DialFailure,
@@ -116,6 +118,42 @@ async fn a_lost_channel_ends_the_calls_until_the_connection_is_set_up_again() {
     world.calling.foreground();
     assert!(eventually(|| status(&world) == ControlStatus::Ready).await);
     assert!(eventually(|| calls(&world).len() == 1).await, "the ringing call is listed again");
+}
+
+/// The line of a trigger that joined the setup waiting for its turn.
+const JOINED: &str = "call control setup trigger joined the waiting setup";
+
+// On the test's own thread, so the log capture sees the event watch's lines.
+#[tokio::test]
+async fn triggers_that_come_while_a_setup_waits_join_it_and_the_channel_opens_once_more() {
+    let world = ready().await;
+    world.ag.drop_channel();
+    assert!(eventually(|| status(&world) == ControlStatus::NotConnected).await);
+    let log = session_log::capture_thread();
+
+    // A phone that does not answer: the foreground's setup holds its opening, which then fails.
+    world.ag.hold_opens();
+    world.ag.fail_opens(vec![RfcommError::Unreachable]);
+    world.calling.foreground();
+    let in_flight = eventually(|| world.ag.opened().len() == 2).await;
+
+    // The first of these waits for its turn; the other four join it.
+    for _ in 0..3 {
+        world.calling.foreground();
+    }
+    let mut connects = Vec::new();
+    for _ in 0..2 {
+        connects.push(world.h.app.send_connect(ConnectKind::Background, "Test").await);
+    }
+    let joined = eventually(|| log.count(JOINED) == 4).await;
+    // Released before any assertion: a held opening would keep the runtime from shutting down.
+    world.ag.release_opens();
+    assert!(in_flight, "the foreground's opening did not start: {:?}", world.ag.opened());
+    assert!(connects.iter().all(|c| matches!(c, ConnectSendResult::Sent(_))), "connects: {connects:?}");
+    assert!(joined, "triggers joined: {}", log.count(JOINED));
+
+    assert!(eventually(|| status(&world) == ControlStatus::Ready).await, "not ready: {:?}", status(&world));
+    assert_eq!(world.ag.opened().len(), 3, "the held opening and the one setup after it");
 }
 
 #[tokio::test(flavor = "multi_thread")]

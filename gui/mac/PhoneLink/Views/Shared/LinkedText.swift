@@ -42,13 +42,15 @@ struct LinkedText: NSViewRepresentable {
         let shown = Coordinator.Shown(text: text, color: color, linkColor: linkColor, selectionColor: selectionColor)
         if context.coordinator.shown != shown {
             context.coordinator.show(shown, font: Self.font)
-            textView.textStorage?.setAttributedString(context.coordinator.attributed)
+            // The attributes before the text: setting them redraws the view, which lays out the text it
+            // holds, and a new view has no width yet to lay it out in.
             textView.linkTextAttributes = [
                 .foregroundColor: linkColor,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
                 .cursor: NSCursor.pointingHand,
             ]
             textView.selectedTextAttributes = [.backgroundColor: selectionColor ?? NSColor.selectedTextBackgroundColor]
+            textView.textStorage?.setAttributedString(context.coordinator.attributed)
         }
 
         textView.links = context.coordinator.links

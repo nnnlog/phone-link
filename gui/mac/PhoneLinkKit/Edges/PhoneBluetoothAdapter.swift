@@ -9,6 +9,13 @@ import PhoneLinkEngine
 /// phone — and RFCOMM channels to a service on the phone. IOBluetooth delivers its callbacks on the
 /// main run loop, so every IOBluetooth call runs on the main thread; the engine calls this adapter on
 /// its own blocking threads, which wait for the main thread's answer.
+///
+/// No call made here on the main thread waits for the device: opening a channel and writing to it use
+/// IOBluetooth's asynchronous calls, whose completions come back on the main run loop, and the other
+/// calls read state the Mac already holds (the radio, the paired devices, the stored service records)
+/// or start an operation that completes later (inquiry, pairing, a baseband connection). A device that
+/// does not answer would otherwise hold the main thread, and so the whole app, for as long as the
+/// Bluetooth stack waits for it (16 s for a page that nobody answers).
 public final class PhoneBluetoothAdapter: PhoneBluetooth, @unchecked Sendable {
     private let lock = NSLock()
     private var channels: [UInt64: RfcommChannelBox] = [:]
@@ -81,9 +88,15 @@ public final class PhoneBluetoothAdapter: PhoneBluetooth, @unchecked Sendable {
         return try refresher.result.get()
     }
 
+    /// Waits until the bytes are handed to the hardware or the channel closes, as a synchronous write
+    /// would, but on the engine's thread: the main thread only starts each piece of the write.
     public func rfcommWrite(channel: UInt64, bytes: Data) throws {
         let box = try channelBox(channel)
-        let status: IOReturn = onMain { box.write(bytes) }
+        let write = RfcommWrite(bytes)
+        DispatchQueue.main.async { box.enqueue(write) }
+        write.done.wait()
+
+        let status = write.status
         guard status == kIOReturnSuccess else {
             throw RfcommError.Io(reason: String(format: "write failed (0x%08x)", status))
         }
@@ -290,8 +303,15 @@ private enum CoreBluetoothPairingReply {
 
 // MARK: - RFCOMM
 
-/// Opens one RFCOMM channel: the service's record among the phone's SDP records, then the channel.
-/// Main thread only, except `done` and `result`.
+/// Opens one RFCOMM channel: the service's record among the phone's SDP records, the baseband
+/// connection when there is none, then the channel. Main thread only, except `done` and `result`.
+///
+/// Every step is asynchronous: `start()` returns at once, and the connection's and the channel's
+/// completions carry the open on. A device that does not answer the page fails only when the Bluetooth
+/// stack gives up (16 s); a synchronous open held the main thread all that time. The baseband
+/// connection is opened on its own first because its completion reports that failure, whereas an
+/// asynchronous channel open to a device that does not answer never completes (measured on macOS 27).
+/// The connection opened here belongs to the channel and closes with it.
 ///
 /// On current macOS IOBluetooth sends no SDP query to the device: `performSDPQuery(_:uuids:)` returns
 /// success and does nothing, so its callback never comes. The records are the ones bluetoothd last
@@ -303,6 +323,10 @@ private final class RfcommOpener: NSObject, @unchecked Sendable {
     let done = DispatchSemaphore(value: 0)
     private(set) var result: Result<RfcommChannelBox, RfcommError> = .failure(.TimedOut)
     private var finished = false
+    /// The channel being opened: its delegate, and once open, what the engine reads and writes.
+    private let box = RfcommChannelBox()
+    private var device: IOBluetoothDevice?
+    private var channelID: BluetoothRFCOMMChannelID = 0
 
     init(address: String, uuid: UUID) {
         self.address = address
@@ -314,6 +338,8 @@ private final class RfcommOpener: NSObject, @unchecked Sendable {
         return IOBluetoothSDPUUID(bytes: &bytes, length: 16)
     }
 
+    /// Starts the open: the baseband connection, whose completion opens the channel, or the channel
+    /// itself when the device is connected already.
     func start() {
         guard let device = IOBluetoothDevice(addressString: address) else {
             finish(.failure(.Unexpected(message: "not a Bluetooth address: \(address)")))
@@ -330,25 +356,85 @@ private final class RfcommOpener: NSObject, @unchecked Sendable {
             return
         }
 
-        let box = RfcommChannelBox()
-        var channel: IOBluetoothRFCOMMChannel?
-        let status = device.openRFCOMMChannelSync(&channel, withChannelID: channelID, delegate: box)
-        guard status == kIOReturnSuccess, let channel else {
-            finish(.failure(.ConnectFailed(reason: String(format: "the channel did not open (0x%08x)", status))))
+        self.device = device
+        self.channelID = channelID
+        if device.isConnected() {
+            openChannel()
             return
         }
 
-        box.channel = channel
+        let status = device.openConnection(self)
+        guard status == kIOReturnSuccess else {
+            finish(.failure(.ConnectFailed(reason: String(format: "the connection did not open (0x%08x)", status))))
+            return
+        }
+        box.baseband = device
+    }
+
+    // The target of `openConnection(_:)` (an informal protocol), called on the main run loop.
+    @objc func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
+        guard !finished else { return }
+        guard status == kIOReturnSuccess else {
+            // A connection that did not open is not ours to close.
+            box.baseband = nil
+            finish(.failure(.Unreachable))
+            return
+        }
+        openChannel()
+    }
+
+    private func openChannel() {
+        guard let device else {
+            finish(.failure(.Unexpected(message: "the channel was opened before the device was known")))
+            return
+        }
+
+        box.onOpen = { [weak self] status in
+            self?.opened(status)
+        }
+        var channel: IOBluetoothRFCOMMChannel?
+        let status = device.openRFCOMMChannelAsync(&channel, withChannelID: channelID, delegate: box)
+        guard status == kIOReturnSuccess, let channel else {
+            box.onOpen = nil
+            box.close()
+            finish(.failure(.ConnectFailed(reason: Self.notOpened(status))))
+            return
+        }
+
+        // The completion may already have come within the call; the box then holds the channel.
+        if !finished {
+            box.channel = channel
+        }
+    }
+
+    /// The channel's open completed, or it closed before it opened.
+    private func opened(_ status: IOReturn) {
+        box.onOpen = nil
+        guard status == kIOReturnSuccess else {
+            box.close()
+            finish(.failure(.ConnectFailed(reason: Self.notOpened(status))))
+            return
+        }
         finish(.success(box))
     }
 
-    /// The wait gave up. A channel that opened in the meantime is closed: nobody will use it.
+    /// The wait gave up. An open still under way is abandoned, and a channel that opened in the
+    /// meantime is closed: nobody will use either.
     func cancel() {
-        if finished, case let .success(box) = result {
-            box.close()
+        if finished {
+            if case let .success(box) = result {
+                box.close()
+            }
             return
         }
+
+        box.onOpen = nil
+        box.close()
         finish(.failure(.TimedOut))
+    }
+
+    private static func notOpened(_ status: IOReturn) -> String {
+        String(format: "the channel did not open (0x%08x)", status)
     }
 
     private func finish(_ outcome: Result<RfcommChannelBox, RfcommError>) {
@@ -469,32 +555,98 @@ private final class ServiceRefresher: NSObject, @unchecked Sendable {
     }
 }
 
-/// An open channel: writes on the main thread, and the bytes the delegate receives queued for a
-/// reader on another thread.
+/// One write the engine waits for: its bytes, in a buffer that stays put until the last piece is
+/// handed over, and its outcome. `done` is signalled once, with `status` set.
+private final class RfcommWrite: @unchecked Sendable {
+    let bytes: UnsafeMutableRawBufferPointer
+    let done = DispatchSemaphore(value: 0)
+    private(set) var status: IOReturn = kIOReturnNotOpen
+    /// Main thread: how much is handed over, and the length of the piece under way.
+    var offset = 0
+    var inFlight = 0
+
+    init(_ data: Data) {
+        bytes = .allocate(byteCount: data.count, alignment: 1)
+        bytes.copyBytes(from: data)
+    }
+
+    deinit {
+        bytes.deallocate()
+    }
+
+    func finish(_ status: IOReturn) {
+        self.status = status
+        done.signal()
+    }
+}
+
+/// A channel: its open completion for `RfcommOpener`, its writes sent in order from the main thread,
+/// and the bytes the delegate receives queued for a reader on another thread.
 private final class RfcommChannelBox: NSObject, IOBluetoothRFCOMMChannelDelegate, @unchecked Sendable {
     var channel: IOBluetoothRFCOMMChannel?
+    /// Main thread: called once when the open completes, or with an error when the channel closes
+    /// before it opened.
+    var onOpen: ((IOReturn) -> Void)?
     private let condition = NSCondition()
     private var received = Data()
     private var closed = false
+    /// Main thread: the writes not finished yet, the first one under way.
+    private var writes: [RfcommWrite] = []
+    /// Main thread: closed by either side; later writes fail.
+    private var ended = false
+    /// Main thread: the device whose baseband connection was opened for this channel; it is closed
+    /// when the channel closes. `nil` when the device was connected already, which is not ours to end.
+    var baseband: IOBluetoothDevice?
 
-    /// Main thread.
-    func write(_ bytes: Data) -> IOReturn {
-        guard let channel else { return kIOReturnNotOpen }
-        let mtu = max(1, Int(channel.getMTU()))
-        var data = bytes
-        var offset = 0
-
-        while offset < data.count {
-            let length = min(mtu, data.count - offset)
-            let status = data.withUnsafeMutableBytes { raw in
-                channel.writeSync(raw.baseAddress!.advanced(by: offset), length: UInt16(length))
-            }
-            if status != kIOReturnSuccess { return status }
-            offset += length
+    /// Main thread. Each piece is at most the channel's MTU and goes once the one before it is handed
+    /// over; a write starts once the writes before it finished.
+    func enqueue(_ write: RfcommWrite) {
+        guard !ended, channel != nil else {
+            write.finish(kIOReturnNotOpen)
+            return
         }
 
-        data.removeAll()
-        return kIOReturnSuccess
+        writes.append(write)
+        if writes.count == 1 {
+            sendNext()
+        }
+    }
+
+    private func sendNext() {
+        guard let write = writes.first else { return }
+        guard let channel else {
+            finishWrites(kIOReturnNotOpen)
+            return
+        }
+
+        let remaining = write.bytes.count - write.offset
+        guard remaining > 0 else {
+            complete(kIOReturnSuccess)
+            return
+        }
+
+        let length = min(max(1, Int(channel.getMTU())), remaining)
+        let status = channel.writeAsync(write.bytes.baseAddress!.advanced(by: write.offset), length: UInt16(length), refcon: nil)
+        guard status == kIOReturnSuccess else {
+            complete(status)
+            return
+        }
+        write.inFlight = length
+    }
+
+    /// Ends the first write with `status` and starts the next.
+    private func complete(_ status: IOReturn) {
+        let write = writes.removeFirst()
+        write.finish(status)
+        sendNext()
+    }
+
+    private func finishWrites(_ status: IOReturn) {
+        let pending = writes
+        writes = []
+        for write in pending {
+            write.finish(status)
+        }
     }
 
     func read(timeoutMs: UInt64) throws -> Data {
@@ -514,9 +666,18 @@ private final class RfcommChannelBox: NSObject, IOBluetoothRFCOMMChannelDelegate
 
     /// Main thread.
     func close() {
+        ended = true
         channel?.close()
         channel = nil
+        releaseBaseband()
+        finishWrites(kIOReturnNotOpen)
         markClosed()
+    }
+
+    /// Closes the baseband connection opened for the channel, or abandons its page while it is under way.
+    private func releaseBaseband() {
+        baseband?.closeConnection()
+        baseband = nil
     }
 
     private func markClosed() {
@@ -534,7 +695,37 @@ private final class RfcommChannelBox: NSObject, IOBluetoothRFCOMMChannelDelegate
         condition.unlock()
     }
 
+    // IOBluetoothRFCOMMChannelDelegate, called on the main run loop.
+
+    func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
+        if channel == nil, !ended {
+            channel = rfcommChannel
+        }
+        onOpen?(error)
+    }
+
+    func rfcommChannelWriteComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, refcon: UnsafeMutableRawPointer!, status error: IOReturn) {
+        // Only the first write has a piece under way; a completion after a close finds none.
+        guard let write = writes.first, write.inFlight > 0 else { return }
+
+        guard error == kIOReturnSuccess else {
+            write.inFlight = 0
+            complete(error)
+            return
+        }
+        write.offset += write.inFlight
+        write.inFlight = 0
+        sendNext()
+    }
+
     func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
+        ended = true
+        if let onOpen {
+            self.onOpen = nil
+            onOpen(kIOReturnNotOpen)
+        }
+        releaseBaseband()
+        finishWrites(kIOReturnNotOpen)
         markClosed()
     }
 }

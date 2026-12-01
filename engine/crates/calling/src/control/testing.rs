@@ -6,7 +6,7 @@
 //! the computer asks for it.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use phonelink_bluetooth::{PairingError, PhoneBluetooth, RfcommError};
@@ -36,6 +36,8 @@ struct State {
     radio: bool,
     paired: Option<String>,
     open_failures: VecDeque<RfcommError>,
+    /// Channel openings wait until the test releases them.
+    opens_held: bool,
     opened: Vec<String>,
     channel_open: bool,
     /// The phone closed the channel.
@@ -81,6 +83,18 @@ impl FakeAg {
     /// The next channel openings fail with these, in order.
     pub fn fail_opens(&self, failures: Vec<RfcommError>) {
         self.state.lock_or_panic().open_failures.extend(failures);
+    }
+
+    /// The next channel openings wait, counted in [`opened`](Self::opened), until
+    /// [`release_opens`](Self::release_opens): as against a phone that does not answer.
+    pub fn hold_opens(&self) {
+        self.state.lock_or_panic().opens_held = true;
+    }
+
+    /// The waiting channel openings go on, and later ones no longer wait.
+    pub fn release_opens(&self) {
+        self.state.lock_or_panic().opens_held = false;
+        self.readable.notify_all();
     }
 
     /// Commands starting with `prefix` are answered `ERROR`.
@@ -299,6 +313,9 @@ impl PhoneBluetooth for FakeAg {
     fn rfcomm_open(&self, _address: String, service_uuid: String, _timeout_ms: u64) -> Result<u64, RfcommError> {
         let mut s = self.state.lock_or_panic();
         s.opened.push(service_uuid);
+        while s.opens_held {
+            s = self.readable.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
         if let Some(e) = s.open_failures.pop_front() {
             return Err(e);
         }

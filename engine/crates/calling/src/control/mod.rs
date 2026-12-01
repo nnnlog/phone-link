@@ -21,7 +21,8 @@
 //! The connection is set up when the feature starts for the selected phone, when "Show call history
 //! on this computer" or "Make and answer calls on this computer" is switched on, and when the user asks; after a
 //! failure or a lost connection, also when the app comes to the foreground and when a connect to the
-//! phone completes. Nothing retries on a timer.
+//! phone completes. Nothing retries on a timer. One setup runs at a time, and a trigger that comes
+//! while a setup waits for its turn joins that setup.
 
 pub mod at;
 mod audio;
@@ -36,7 +37,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::{Notify, broadcast, mpsc};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use phonelink_app::consts::capability;
 use phonelink_app::phone_record::status_capability;
@@ -161,6 +162,13 @@ enum Trigger {
     AfterFailure,
 }
 
+impl Trigger {
+    /// The trigger of one setup that runs for both: `Always` when either is.
+    fn merged(self, other: Trigger) -> Trigger {
+        if self == Trigger::Always || other == Trigger::Always { Trigger::Always } else { Trigger::AfterFailure }
+    }
+}
+
 /// The connection to the AG and what it reported.
 #[derive(Default)]
 struct Inner {
@@ -189,6 +197,8 @@ pub struct CallControl {
     inner: Mutex<Inner>,
     /// One setup at a time.
     setup: tokio::sync::Mutex<()>,
+    /// The trigger of the background setup waiting for the slot, if one waits.
+    pending: Mutex<Option<Trigger>>,
     /// One call-list read and its application at a time, so lists apply in the order they came.
     list: tokio::sync::Mutex<()>,
     /// Woken after every change of the calls.
@@ -211,6 +221,7 @@ impl CallControl {
             codecs,
             inner: Mutex::new(Inner::default()),
             setup: tokio::sync::Mutex::new(()),
+            pending: Mutex::new(None),
             list: tokio::sync::Mutex::new(()),
             calls_changed: Notify::new(),
         });
@@ -435,17 +446,41 @@ impl CallControl {
 
     // MARK: - Setup
 
+    /// Runs the setup in the background. A trigger that comes while a background setup waits for the
+    /// slot joins that setup.
+    ///
+    /// So a burst of triggers runs at most one setup after the one under way, rather than one setup per
+    /// trigger each opening the channel again (a phone that does not answer holds each opening for
+    /// seconds).
     fn spawn_setup(self: &Arc<Self>, trigger: Trigger) {
+        {
+            let mut pending = self.pending.lock_or_recover();
+            if let Some(waiting) = *pending {
+                *pending = Some(waiting.merged(trigger));
+                debug!(trigger_kind = ?trigger, "call control setup trigger joined the waiting setup");
+                return;
+            }
+            *pending = Some(trigger);
+        }
+
         let control = self.clone();
         self.shared.runtime.spawn(async move {
-            control.run_setup(trigger).await;
+            let _slot = control.setup.lock().await;
+            let trigger = control.pending.lock_or_recover().take();
+            let trigger = trigger.expect("only the setup that recorded the waiting trigger takes it");
+            control.setup_in_slot(trigger).await;
         });
     }
 
-    /// The setup sequence under its slot: the gates, the radio, the paired device, the channel, the
-    /// service-level connection.
+    /// The setup sequence under its slot.
     async fn run_setup(self: &Arc<Self>, trigger: Trigger) -> ControlStatus {
         let _slot = self.setup.lock().await;
+        self.setup_in_slot(trigger).await
+    }
+
+    /// The setup sequence, its slot taken: the gates, the radio, the paired device, the channel, the
+    /// service-level connection.
+    async fn setup_in_slot(self: &Arc<Self>, trigger: Trigger) -> ControlStatus {
         if self.inner.lock_or_recover().shut_down {
             return ControlStatus::Off;
         }
