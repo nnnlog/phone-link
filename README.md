@@ -90,9 +90,89 @@ General › Updates.
 
 ### Linux
 
-Releases hold only the macOS app. Build the `.deb`, `.rpm` or Arch package and install it as
-[`gui/linux/README.md`](gui/linux/README.md) describes, which also lists what the app needs (Qt 6, FUSE 3,
-a Secret Service provider and more). The package manager updates it.
+For `x86_64` on Debian 12 or later, Ubuntu 24.04 or later and Fedora. On Arch you build the package.
+
+**1. Install the package** for your distribution. It brings what the app needs, and the package
+manager updates it.
+
+<details>
+<summary>Debian and Ubuntu</summary>
+
+```bash
+sudo apt install curl
+sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.gpg -o /usr/share/keyrings/phonelink.gpg
+sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.sources -o /etc/apt/sources.list.d/phonelink.sources
+sudo apt update
+sudo apt install phonelink
+```
+
+</details>
+
+<details>
+<summary>Fedora</summary>
+
+```bash
+sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.repo -o /etc/yum.repos.d/phonelink.repo
+sudo dnf install phonelink
+```
+
+</details>
+
+<details>
+<summary>Arch</summary>
+
+```bash
+sudo pacman -S --needed base-devel git
+git clone https://github.com/nnnlog/phone-link.git
+cd phone-link/gui/linux/packaging/arch
+makepkg -si
+```
+
+</details>
+
+**2. Open Phone Link** from your applications, or run `phonelink-linux`, and sign in as *First start*
+below describes. From then on it opens in the system tray at login.
+
+**3. Set up calls and the camera**, if you want them.
+
+<details>
+<summary>Calls</summary>
+
+Calls use the Bluetooth hands-free profile, which PipeWire's WirePlumber takes by default. Give it to
+Phone Link, then turn calls on in Settings › Calls:
+
+```bash
+mkdir -p ~/.config/wireplumber/wireplumber.conf.d
+printf 'monitor.bluez.properties = {\n  bluez5.hfphsp-backend = "none"\n}\n' > ~/.config/wireplumber/wireplumber.conf.d/51-phonelink-no-hfp.conf
+systemctl --user restart wireplumber pipewire pipewire-pulse
+```
+
+Bluetooth headsets then play media but no longer work as a microphone for other apps.
+
+</details>
+
+<details>
+<summary>Phone as a camera</summary>
+
+Install v4l2loopback (`v4l2loopback-dkms` on Debian, Ubuntu and Arch) and load it. Load it again
+after a restart.
+
+```bash
+sudo modprobe v4l2loopback card_label="Phone Link" exclusive_caps=1
+```
+
+</details>
+
+<details>
+<summary>If it doesn't start, and removing it</summary>
+
+- Phone Link keeps the sign-in in your desktop's keyring (GNOME Keyring, KWallet or KeePassXC). If it
+  says it couldn't open its saved sign-in, the keyring isn't running or is locked.
+- On GNOME the tray icon needs the AppIndicator extension. Without a tray, closing the window quits.
+- To remove Phone Link, sign out in Settings, then `sudo apt remove phonelink`,
+  `sudo dnf remove phonelink` or `sudo pacman -R phonelink-git`.
+
+</details>
 
 ### First start
 
@@ -128,10 +208,15 @@ Builds for other Macs need a team with Developer ID certificates: `just distribu
 
 ### Linux
 
-You need Rust 1.89 or later, `just`, a C++ compiler, CMake, and the development files of Qt 6 and PulseAudio.
+You need Rust 1.89 or later, `just`, a C++ compiler, CMake, and the development files of Qt 6, PulseAudio
+and the SBC codec library. On Ubuntu:
+
+```bash
+sudo apt install build-essential cmake qt6-base-dev qt6-declarative-dev qt6-webengine-dev libpulse-dev libsbc-dev
+```
+
 In a clone of the repository, `just linux-run` builds and runs the app, and `just linux-deb` or
-`just linux-rpm` builds a package. [`gui/linux/README.md`](gui/linux/README.md) has the packages to
-install on Ubuntu and the other recipes.
+`just linux-rpm` builds a package. Run `just` to list the other recipes.
 
 ## Development
 

@@ -28,63 +28,17 @@ The same as the macOS app, except:
   signal the phone shows for this computer
 - power-profiles-daemon or tuned-ppd (optional), to tell the phone when the computer saves power; the
   battery comes from `/sys/class/power_supply`
-- v4l2loopback, to use the phone as a camera. Phone Link uses the loopback device labeled `Phone Link`:
-
-```bash
-sudo modprobe v4l2loopback card_label="Phone Link" exclusive_caps=1
-```
-
-With other loopback devices next to it (such as OBS's virtual camera), give each its label, for example
-`devices=2 card_label="Phone Link","OBS Virtual Camera" exclusive_caps=1,1`. With a single unlabeled
-loopback device, Phone Link uses that one.
-
-Calls need the Bluetooth hands-free profile, which PipeWire's WirePlumber takes by default. To give it to Phone Link, turn off WirePlumber's hands-free backend:
-
-```bash
-mkdir -p ~/.config/wireplumber/wireplumber.conf.d
-printf 'monitor.bluez.properties = {\n  bluez5.hfphsp-backend = "none"\n}\n' > ~/.config/wireplumber/wireplumber.conf.d/51-phonelink-no-hfp.conf
-systemctl --user restart wireplumber pipewire pipewire-pulse
-```
-
-Bluetooth headsets then play media but no longer work as a microphone for other apps.
-
-## Installing
-
-The packages are for `x86_64`, on Debian 12 or later, Ubuntu 24.04 or later and Fedora.
-Installed from the repositories, Phone Link updates with the rest of the system.
-
-Debian and Ubuntu:
-
-```bash
-sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.gpg -o /usr/share/keyrings/phonelink.gpg
-sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.sources -o /etc/apt/sources.list.d/phonelink.sources
-sudo apt update
-sudo apt install phonelink
-```
-
-Fedora:
-
-```bash
-sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.repo -o /etc/yum.repos.d/phonelink.repo
-sudo dnf install phonelink
-```
-
-Each release also carries the packages, to install by hand (`sudo apt install ./phonelink_<version>_<arch>.deb`
-or `sudo dnf install ./phonelink-<version>.<arch>.rpm`); those do not update.
-
-Arch: build the package with the PKGBUILD in `packaging/arch`:
-
-```bash
-makepkg -si
-```
-
-The packages open Phone Link in the system tray at login; turn that off in Settings › General › Open
-Phone Link at login. Closing the window keeps Phone Link running: quit it from the tray menu or with
-Ctrl+Q, and open the window again from the tray or from your apps (also with the tray icon turned off in
-Settings › General). Without a tray (GNOME without the AppIndicator extension), closing the window quits.
+- v4l2loopback, to use the phone as a camera. Phone Link uses the loopback device labeled `Phone Link`.
+  With other loopback devices next to it (such as OBS's virtual camera), give each its label, for example
+  `devices=2 card_label="Phone Link","OBS Virtual Camera" exclusive_caps=1,1`. With a single unlabeled
+  loopback device, Phone Link uses that one.
 
 ## Using it
 
+- **Tray and login**: to stop Phone Link opening at login, turn off Settings › General › Open Phone
+  Link at login. Closing the window keeps Phone Link running: quit it from the tray menu or with Ctrl+Q,
+  and open the window again from the tray or from your apps (also with the tray icon turned off in
+  Settings › General).
 - **Pairing a phone**: with no phone on your account yet, Phone Link shows a QR code to scan with Link to
   Windows on the phone. Pair another phone from Settings › Account › Pair a New Phone…
 - **Calls**: an incoming call opens a small window with Answer and Decline, and this computer rings while
@@ -150,38 +104,6 @@ RUST_LOG=debug phonelink-linux
 
 When it can't open the log file, Phone Link writes its log to standard error instead.
 
-## Uninstalling
-
-Sign out in Settings first, then remove the package (`sudo apt remove phonelink`, `sudo dnf remove phonelink` or `sudo pacman -R phonelink-git`) and, if you like, the folders above.
-
-## Building from source
-
-Build from a clone of the whole repository: the app uses the engine in `engine/` and the macOS app's translations in `gui/mac/`.
-
-You need Rust 1.89 or later, a C++ compiler, CMake, and the development files of Qt 6 (`qmake6`, Qt Quick, Qt Widgets and QtWebEngine), of PulseAudio and of the SBC codec library (`libsbc`). On Ubuntu:
-
-```bash
-sudo apt install build-essential cmake qt6-base-dev qt6-declarative-dev qt6-webengine-dev libpulse-dev libsbc-dev
-```
-
-From the repository root:
-
-```bash
-just linux-run      # build and run
-just linux-check    # lints, formatting and tests
-just linux-install  # install for this user in ~/.local
-just linux-deb      # build the .deb (needs cargo-deb)
-just linux-rpm      # build the .rpm (needs cargo-generate-rpm)
-```
-
-`just linux-install` also needs `desktop-file-install` (from `desktop-file-utils`).
-
-Each of these first runs `just linux-prepare`, which checks out cxx-qt in `vendor/cxx-qt` (a git submodule)
-and applies `vendor/*.patch` to it. Building with cargo directly, run it once before.
-
-A package runs on the release it was built on and on later ones: its glibc and Qt are the oldest it
-accepts. The release packages are built on Debian 12 (`.github/workflows/linux-release.yml`).
-
 ## Note for Tailscale users
 
 When Tailscale accepts a subnet route that covers your local network, traffic to the phone goes through the Tailscale tunnel. Its smaller MTU drops the large video packets, so screen mirroring and the camera show nothing.
@@ -206,4 +128,3 @@ The rule is lost on reboot. Alternatively, stop accepting subnet routes with `su
   versions that report this tell Phone Link directly; with older ones, Phone Link looks at the processes
   using the device, which some sandboxed apps hide: if a video call shows nothing, turn the camera on
   with the Camera tile in the sidebar.
-- On GNOME, the tray icon needs the AppIndicator extension.

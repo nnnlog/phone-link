@@ -7,18 +7,8 @@ the features. Toolchain: Xcode (run `xcodebuild` through the `justfile`, which s
 
 ## Build and test
 
-Every command is a recipe in the [`justfile`](../../justfile) at the repository root (`just` lists them):
-
-| Recipe | Does |
-|---|---|
-| `just gui-build` / `just gui-build Release` | `xcodebuild build` of scheme `PhoneLink` into `build/DerivedData` |
-| `just gui-test` | `xcodebuild test` (Debug) |
-| `just build-release` | the Release build, signed as `Signing.local.xcconfig` names (for this Mac) |
-| `just dmg` | that build packaged by `scripts/make-dmg.sh` as `build/PhoneLink-<version>.dmg` (the version is `MARKETING_VERSION`) |
-| `just distribute` | the archive re-signed with Developer ID (`ExportOptions-DeveloperID.plist`) and packaged in `build/developer-id/`; not notarized |
-| `just distribute-notarized` | the same, notarized by `scripts/notarize.sh` (`ExportOptions-DeveloperID-Notarize.plist`), in `build/notarized/` |
-| `just gui-strings` | the Debug build, then `scripts/sync-strings.sh`: brings `PhoneLink/Localizable.xcstrings` up to date with the strings the code uses (*Localization*) |
-| `just gui-strings-check` | `scripts/check-strings.sh`: fails when a string catalog lacks a translation for a language the project lists (part of `just check`) |
+Every command is a recipe in the [`justfile`](../../justfile) at the repository root; `just` lists them
+with what each does.
 
 The first build phase (`scripts/build-engine.sh`, in the `PhoneLinkEngine` target) runs `cargo build` for
 the configuration's profile (Debug → `debug`, Release → `release`) and regenerates the bindings into
@@ -112,58 +102,7 @@ picks for it from the user's preferred languages; it has no language setting of 
 `SystemEdges.live(keychainService:)` builds one adapter per foreign trait of the engine
 ([`engine/README.md`](../../engine/README.md)) and the app delegate hands them to `Engine`. The engine
 calls them synchronously on its own threads, so no adapter assumes the main thread; shared state sits
-behind `OSAllocatedUnfairLock`. The rules the adapters follow are in the trait and adapter doc
-comments.
-
-| Engine trait | Adapter (`PhoneLinkKit/`) | macOS source |
-|---|---|---|
-| `SecureStore` | `Edges/KeychainStore` | one generic-password item in the login keychain — service = bundle id, account `engine-store` — holding every key as a binary property list; read once, written through |
-| `SessionLock` | `Edges/SessionLockMonitor` | `CGSessionCopyCurrentDictionary()` › `CGSSessionScreenIsLocked`, read on every call |
-| `HostInfo` | `Edges/HostInfoAdapter` | `gethostname` (as the CLI), `Locale.current.region` when it is a two-letter code |
-| `Reachability` | `Edges/NetworkPathMonitor` | one `NWPathMonitor` for the app's lifetime, shared with the PC status |
-| `EventSink` | `Engine/EngineEventHub` (`EventBridge`) | hops to the main actor and fans out to the controller and the models |
-| `SystemNotifier` | `Edges/UserNotifier` | `UNUserNotificationCenter` (*Notifications*, below) |
-| `ClipboardPasteboard` | `Edges/PasteboardAdapter` | `NSPasteboard.general` |
-| `ClipboardImageCodec` | `Edges/ImageIOCodec` | ImageIO decoding, PNG/TIFF encoding, Core Graphics resampling |
-| `PcStatusSource` | `Edges/PcStatusAdapter` | IOKit power sources, `ProcessInfo.isLowPowerModeEnabled`, the shared path monitor, CoreWLAN RSSI |
-| `PcPowerControl` | `Edges/PowerControlAdapter` | lock: `SACLockScreenImmediate` of the private `login.framework`, looked up when called (no public call locks the session at once); sleep: IOKit `IOPMSleepSystem`; shut down / restart: the Apple event `kAEShutDown` / `kAERestart` to `loginwindow`, without a reply. Its tests replace every call, so none acts on the machine |
-| `PcWallpaperSource` | `Edges/PcWallpaperAdapter` | `NSWorkspace.desktopImageURL(for:)` of the first screen (read on the main thread at each request; no screen listed is a failed read), ImageIO decoding, Core Graphics resampling to the engine's `wallpaperScaledSize`, JPEG at quality 0.9 |
-| `AttachmentImaging` | `Edges/AttachmentImager` | ImageIO thumbnails; per size the source format when ImageIO writes it (every frame of a GIF), then JPEG at decreasing quality, shrinking until the byte budget fits |
-| `MessagingFileTypes` | `Edges/UTTypeFileTypes` | `UTType` conformance: vCard, image, audio, movie, text, document, in that order |
-| `PhoneProximity` | `Edges/BluetoothProximity` | IOBluetooth: controller power, the first paired device named like the phone |
-| `PhoneBluetooth` | `Edges/PhoneBluetoothAdapter` | IOBluetooth on the main thread for every feature that reaches the phone over Bluetooth: controller power, the first paired device named like the phone, `IOBluetoothDeviceInquiry` and `IOBluetoothDevicePair` (the numeric comparison confirmed in an alert and answered through CoreBluetooth's private pairing agent), RFCOMM channels from the service record the Mac holds for the paired phone |
-| `HotspotWifi` | `Edges/HotspotWifiAdapter` | CoreWLAN: the interface, a scan for the SSID, WPA personal association, the current network's SSID, disassociation; its SSID and link events reload `HotspotModel` |
-
-### Notifications
-
-One `UNNotificationCategory` per distinct action layout, identified by the SHA-256 of the layout's
-length-prefixed action fields, so equal layouts share a category within and across runs. Every
-notification gets a category with `customDismissAction`, also one without actions, so every dismissal
-reaches the engine. Registering categories replaces the app's whole set, so the set keeps every layout
-this run registered and, from launch, the categories of notifications still shown from an earlier run.
-An alert is posted with the default sound; a silent delivery with interruption level `passive`, which
-stays in the list (no banner) also while the app is in front. Authorization counts when it is
-`authorized` or `provisional`, read from the center at every query. A post and a query wait on the
-engine's thread for the center's answer, at most 2 s: a refused or unanswered post throws (the engine then
-records nothing as posted), an unanswered query counts as not allowed. An image the notification center
-does not accept is left out and the notification is still posted.
-
-In the window, a messaging item offers Open in Messages in its detail and context menu (the Messages
-section opens). The post-notification stage's Show Me How… opens a sheet with the link as a QR code and
-as text; the sheet closes itself when the stage ends.
-
-### System events
-
-| macOS | Engine |
-|---|---|
-| `NSApplication` did-become-active / did-resign-active (a window or the menu bar extra's menu is in front) | `setForeground(true)` / `setForeground(false)` |
-| `NSWorkspace.willSleepNotification`, distributed `com.apple.screenIsLocked` | `systemEvent(.willSleep)`, `systemEvent(.screenLocked)` |
-| `NSWorkspace.didWakeNotification`, distributed `com.apple.screenIsUnlocked` | `systemEvent(.didWake)`, `systemEvent(.screenUnlocked)` |
-| a notification response | `notificationResponse(id:userInfo:response:)`, held until a start has finished (the click that launched the app) and dropped once the account was removed |
-| Quit | `stop()`, waited for at most 3 s |
-
-The two distributed notifications are observed with suspension behavior `deliverImmediately`: AppKit
-suspends distributed notifications while the app is not active, which a menu bar app nearly always is.
+behind `OSAllocatedUnfairLock`.
 
 ### Files to and from the phone
 
@@ -208,27 +147,6 @@ object (handed out by `EngineController`) when the engine starts, on the feature
 engine runs, every read fails with `NotStarted`, which no model shows as an error. Models are tested against
 fakes of the generated `…ApiProtocol`s.
 
-| Where | Model | Views | Engine API |
-|---|---|---|---|
-| The sidebar's phone area (status and control tiles), the menu bar extra and the main menu's Phone menu | `DeviceStatusModel`, `HotspotModel` | `Views/Sidebar/PhoneArea`, `Views/MenuBar/PhoneMenu` | `DeviceStatusApi`, `HotspotApi` |
-| Notifications section | `NotificationsModel` | `Views/Notifications/` | `NotificationsApi` |
-| Messages section | `MessagesModel` | `Views/Messages/` | `MessagingApi`, `ContactsApi` |
-| Calls section (call history; Settings › Messages › Calls) | `CallsModel` | `Views/Calls/`, `Views/Settings/SettingsMessagesPane` | `CallingApi` |
-| Contacts section | `ContactsModel` | `Views/Contacts/` | `ContactsApi` |
-| Photos section | `PhotosModel` | `Views/Photos/` | `PhotosApi` |
-| What plays on the phone: the menu bar extra, the main menu's Phone menu, the bottom of the sidebar, macOS's Now Playing (opt-in); the General pane's media switches | `MediaControlsModel` | `Views/MenuBar/MediaControlItems`, `Views/Sidebar/SidebarActivity`, `Views/Settings/SettingsMediaControlsRows` | `AudioApi` |
-| The sidebar's phone picture and background; the General pane's background setting | `WallpaperModel` | `Views/Sidebar/PhoneArea`, `Views/Shared/PhoneWallpaper`, `Views/Settings/SettingsGeneralPane` | `WallpaperApi` |
-| Phone screen and app windows; the Phone Screen pane | `ScreenMirroringModel` | `Views/Mirroring/`, `Views/Settings/SettingsMirroringPane` | `ScreenMirroringApi` |
-| Apps section | `PhoneAppsModel` | `Views/Apps/` | `PhoneAppsApi` |
-| The camera window; the Camera pane | `ConnectedCameraModel` | `Views/Camera/`, `Views/Settings/SettingsCameraPane` | `ConnectedCameraApi` |
-| The send window, received-file notifications; the Files pane | `FileTransferModel` | `Views/FileTransfer/`, `Views/Settings/SettingsFilesPane` | `FileTransferApi` |
-| The phone's storage in the Finder (`PhoneFilesProvider`) | `PhoneFilesModel` | `Views/Settings/SettingsPhoneFilesSection` | `PhoneFilesApi` |
-| New-photo notifications; the Photos pane | `RemoteSnippingModel` | `Views/Settings/SettingsPhotosPane` | `RemoteSnippingApi` |
-| The phone locking, sleeping, restarting or shutting down the Mac | `RemoteControlModel` | `Views/Settings/SettingsRemoteControlRow` | `RemoteControlApi` |
-| QR and PIN pairing of a new phone | `PairingModel` | `Views/Pairing/` | `PairingApi` |
-| Settings window | `SettingsModel` | `Views/Settings/` | the features' APIs |
-| Main window shell, sign-in window | `EngineController`, `AppNavigator` | `Views/MainWindow`, `Views/SignIn/` | `Engine`, `PhoneApi` |
-
 A click on a system notification reaches the engine, which answers with the owning feature's event:
 `OpenRequested` shows the notification (a messaging notification: the Messages section; a phone call's: the Calls section), `OpenConversation` the conversation, `OpenImage` opens the photo
 in its default app, `LowBatteryNotificationActivated` opens Settings, and `BringWindowForward` brings the
@@ -236,8 +154,7 @@ main window to the front.
 
 ### Local choices
 
-Decisions the protocol leaves to the app are in the doc comments of the model or view that makes them.
-Those a user meets across sections:
+Choices the protocol leaves to the app that a user meets across sections:
 
 - **Return** sends a message or a notification's reply, as Command-Return does; with Shift, Option or
   Control it starts a new line (`MessagesReturnKey`, `Views/Messages/MessagesComposerField`).
