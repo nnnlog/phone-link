@@ -1,18 +1,21 @@
-//! The Mac keyboard's virtual key codes as the USB HID keyboard-page usages the phone receives.
+//! The macOS virtual key codes of the computer's keys as the USB HID keyboard-page usages the phone receives.
 //!
 //! A key sends the usage Phone Link on Windows sends for it: Fn and the media and volume keys reach the
-//! phone as nothing, and the keypad's Enter and / arrive as the main Return and / keys. Three things
-//! differ, so that a Mac's keys do on the phone what they do on the Mac:
+//! phone as nothing, and the keypad's Enter and / arrive as the main Return and / keys. Tab is sent
+//! (Phone Link on Windows keeps it for its own window). From a Mac's keyboard ([`KeyboardKind::Mac`])
+//! two more things differ, so that a Mac's keys do on the phone what they do on the Mac:
 //!
-//! - Tab is sent (Phone Link on Windows keeps it for its own window).
 //! - Command is not a key of the phone's: a key pressed with it goes with Control instead, and the
 //!   Mac's line and document keys go as the phone's (`mac_chord`).
 //! - Option with an arrow or a delete key goes with Control, the phone's modifier for words and
 //!   paragraphs, in place of Alt.
+//!
+//! A PC's keyboard ([`KeyboardKind::Pc`], the Linux app's) sends its keys as a Windows PC does: Alt,
+//! which arrives as Option, is Alt with every key.
 
 mod table;
 
-/// What a Mac key sends.
+/// What a computer key sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyMapping {
     /// Its usage goes down and up with the key.
@@ -21,6 +24,15 @@ pub enum KeyMapping {
     Tap(u8),
     /// The key is not sent.
     NotSent,
+}
+
+/// Whose keyboard a key comes from: whether its modifiers give keys the meanings of a Mac's shortcuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyboardKind {
+    /// A Mac's: Command and Option keys go as their chords (`mac_chord`).
+    Mac,
+    /// A PC's: every key goes with what is held, as from a Windows PC.
+    Pc,
 }
 
 /// What a key pressed with Command, or an arrow or delete key pressed with Option, sends in place of
@@ -72,7 +84,7 @@ mod key_code {
     pub(super) const UP: u16 = 0x7E;
 }
 
-/// The mapping of the Mac virtual key code `key_code` (`kVK_*`).
+/// The mapping of the macOS virtual key code `key_code` (`kVK_*`).
 pub fn mac_key(key_code: u16) -> KeyMapping {
     table::MAC_KEYS.iter().find(|(code, _)| *code == key_code).map_or(
         // Volume, mute, the contextual-menu key and anything else.

@@ -1,4 +1,4 @@
-//! The handle `gui/` holds: [`Engine`] builds the engine's core on its first start (and a new one
+//! The handle `gui/mac/` holds: [`Engine`] builds the engine's core on its first start (and a new one
 //! when the core needs a rebuild), forwards the app's calls to it, and hands out the feature objects.
 
 use std::collections::HashMap;
@@ -30,6 +30,7 @@ use crate::config::EngineConfig;
 use crate::edge::{Edges, HostInfo, Reachability, SecureStore, SessionLock, SystemClock};
 use crate::engine::{EngineCore, EngineError, SystemEvent, build_broker, sign_out_stored};
 use crate::features::bluetooth::PhoneBluetooth;
+use crate::features::calling::control::voice::standins::NoVoice;
 use crate::features::clipboard::{ClipboardImageCodec, ClipboardPasteboard};
 use crate::features::connected_camera::PhoneCamera;
 use crate::features::device_status::PcStatusSource;
@@ -58,7 +59,7 @@ pub struct EngineStatus {
     pub needs_phone_selection: bool,
 }
 
-/// The engine handle `gui/` holds.
+/// The engine handle `gui/mac/` holds.
 #[derive(uniffi::Object)]
 pub struct Engine {
     config: EngineConfig,
@@ -104,6 +105,25 @@ impl Engine {
         })
     }
 
+    /// The production engine over `feature_edges`, for a Rust embedder that supplies an edge the
+    /// `uniffi` constructor has no parameter for. The web sign-in runs through `events`, as with that
+    /// constructor.
+    pub fn production(
+        store: Arc<dyn SecureStore>,
+        lock: Arc<dyn SessionLock>,
+        host: Arc<dyn HostInfo>,
+        reachability: Arc<dyn Reachability>,
+        events: Arc<dyn EventSink>,
+        feature_edges: FeatureEdges,
+    ) -> Arc<Self> {
+        let pending = Arc::new(WebSignInPending::new());
+        let web_sign_in = Arc::new(EventWebSignIn::new(events.clone(), pending.clone()));
+        let edges =
+            Edges { store, lock, host, reachability, clock: Arc::new(SystemClock), web_sign_in, token_transport: None };
+
+        Self::with_config_pending(EngineConfig::production(), edges, feature_edges, events, pending)
+    }
+
     /// The current core, once a start has built one (Rust embedders, tests; not exported).
     pub fn current_core(&self) -> Option<Arc<EngineCore>> {
         self.core.lock_or_recover().clone()
@@ -119,7 +139,7 @@ impl Engine {
 pub struct DeviceRegistration {
     /// The device PUID the account service assigned.
     pub puid: String,
-    /// This Mac's `distinguishedDeviceId` on each of its enrolled records (as the phone pairs them).
+    /// This computer's `distinguishedDeviceId` on each of its enrolled records (as the phone pairs them).
     pub distinguished_device_ids: Vec<String>,
 }
 
@@ -152,11 +172,6 @@ impl Engine {
         mirror_presenter: Arc<dyn MirrorPresenter>,
         data_dir: String,
     ) -> Arc<Self> {
-        let pending = Arc::new(WebSignInPending::new());
-        let web_sign_in = Arc::new(EventWebSignIn::new(events.clone(), pending.clone()));
-        let edges =
-            Edges { store, lock, host, reachability, clock: Arc::new(SystemClock), web_sign_in, token_transport: None };
-
         let feature_edges = FeatureEdges {
             stores: StoreLocation::Directory(data_dir.into()),
             notifier,
@@ -169,13 +184,15 @@ impl Engine {
             pc_power,
             pc_wallpaper,
             phone_bluetooth,
+            // The app this constructor serves carries no voice link.
+            phone_voice: Arc::new(NoVoice),
             hotspot_wifi,
             phone_camera,
             phone_apps_host,
             mirror_presenter,
         };
 
-        Self::with_config_pending(EngineConfig::production(), edges, feature_edges, events, pending)
+        Self::production(store, lock, host, reachability, events, feature_edges)
     }
 
     /// The UI's answer to a [`EngineEvent::WebSignInRequested`]: the JSON the sign-in page posted.
@@ -289,7 +306,7 @@ impl Engine {
     }
 
     /// The machine's device registration: the device PUID the account service assigned, and this
-    /// Mac's `distinguishedDeviceId` on each of its enrolled records (empty when not yet listed).
+    /// computer's `distinguishedDeviceId` on each of its enrolled records (empty when not yet listed).
     /// `None` when the machine is not registered.
     pub fn device_registration(&self) -> Option<DeviceRegistration> {
         let read: Result<_, Box<dyn std::error::Error + Send + Sync>> = match build_broker(&self.edges) {
@@ -327,7 +344,7 @@ impl Engine {
         Some(DeviceRegistration { puid, distinguished_device_ids: distinguished })
     }
 
-    /// Resets the machine's device registration: deletes this Mac's own records from the account
+    /// Resets the machine's device registration: deletes this computer's own records from the account
     /// (best-effort), signs out locally, and forgets the device credential and ticket. The next
     /// sign-in registers the machine afresh and receives a new `distinguishedDeviceId`. The MSA
     /// device identity created on the account service cannot be removed and stays.
@@ -336,12 +353,12 @@ impl Engine {
         if let Some(core) = core {
             // Best-effort server delete of both identities' own records before dropping the core.
             if let Err(e) = core.auth.delete_own_device_info().await {
-                tracing::warn!(error = %e, "this Mac's Phone Link record not deleted from the account; it stays");
+                tracing::warn!(error = %e, "this computer's Phone Link record not deleted from the account; it stays");
             }
             if let Some(cdeh) = &core.cdeh
                 && let Err(e) = cdeh.auth.delete_own_device_info().await
             {
-                tracing::warn!(error = %e, "this Mac's Cross Device record not deleted from the account; it stays");
+                tracing::warn!(error = %e, "this computer's Cross Device record not deleted from the account; it stays");
             }
 
             core.retire().await;
@@ -364,7 +381,7 @@ impl Engine {
         Ok(())
     }
 
-    /// The Mac's session was locked or unlocked, or it sleeps or woke ([`EngineCore::system_event`]).
+    /// The computer's session was locked or unlocked, or it sleeps or woke ([`EngineCore::system_event`]).
     /// Before a start has built a core it is ignored. During a start the core gets it: unlock and
     /// wake reset the wake breakers and the partner set at once, but their connect is not sent
     /// until the App layer has started — the start sends its own.
@@ -442,7 +459,7 @@ impl Engine {
         FileTransferApi::new(self)
     }
 
-    /// The phone-files feature: browsing the selected phone's files from this Mac.
+    /// The phone-files feature: browsing the selected phone's files from this computer.
     pub fn phone_files(self: Arc<Self>) -> Arc<PhoneFilesApi> {
         PhoneFilesApi::new(self)
     }
@@ -457,7 +474,7 @@ impl Engine {
         PhoneAppsApi::new(self)
     }
 
-    /// The screen-mirroring feature: the selected phone's screen and apps in windows on this Mac.
+    /// The screen-mirroring feature: the selected phone's screen and apps in windows on this computer.
     pub fn screen_mirroring(self: Arc<Self>) -> Arc<ScreenMirroringApi> {
         ScreenMirroringApi::new(self)
     }
@@ -472,7 +489,7 @@ impl Engine {
         PairingApi::new(self)
     }
 
-    /// This Mac's device id, the selected phone, and whether that phone is connected.
+    /// This computer's device id, the selected phone, and whether that phone is connected.
     ///
     /// Before a start (or while the core is being rebuilt) every field is empty or `false`.
     pub fn status(&self) -> EngineStatus {

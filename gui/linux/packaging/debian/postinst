@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+
+# An upgrade: a running copy quits and starts the new program (src/restart.rs).
+if [ "$1" = configure ] && [ -n "$2" ]; then
+    pkill -USR1 -x phonelink-linux || true
+fi

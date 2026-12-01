@@ -1,5 +1,5 @@
 //! The engine: builds every layer, wires them, runs the start sequence, and exports the handle
-//! `gui/` holds through `uniffi`.
+//! `gui/mac/` holds through `uniffi`.
 //!
 //! Wiring: the relay hands packets to the fragment layer; the fragment layer opens the relay's hub
 //! connection before each fragment try and ack, allocates from the process's identifiers, hands
@@ -469,10 +469,15 @@ impl EngineCore {
         self.phone().is_some_and(|p| self.sessions.is_connected(&p))
     }
 
-    /// Ends the phone session: cancels in-flight connects, as the disconnect trigger does, then
-    /// `/PlatformDisconnectRequest` and the hub connection.
+    /// Ends the phone session: closes call control's Bluetooth connection for good (its channel's
+    /// reader is a blocking task the runtime's shutdown would otherwise wait on), cancels in-flight
+    /// connects, as the disconnect trigger does, then `/PlatformDisconnectRequest` and the hub
+    /// connection.
     pub async fn stop(&self) {
         info!("engine stopping; in-flight connects are canceled and the phone disconnected");
+        if let Some(features) = self.features() {
+            features.calling.control().shut_down();
+        }
         self.app.cancel_connects();
         if let Some(phone) = self.phone() {
             self.sessions.disconnect(&phone, CdehStop::SessionLoopEnded.trace()).await;
@@ -545,7 +550,7 @@ fn primary_layers(
 /// clipboard's global switch is on) and returns the base ones.
 fn advertise_capabilities(cdeh_auth: &AuthService, feature_edges: &FeatureEdges) -> Result<Vec<String>, EngineError> {
     // `REMOTE_CONTROL` and `REMOTE_CONTROL_V2` as the remote-control options allow.
-    // `FILE_TRANSFER` when the Mac receives files from the phone.
+    // `FILE_TRANSFER` when the computer receives files from the phone.
     let base_capabilities = with_file_transfer_capability(
         &with_remote_control_capabilities(
             &cdeh_auth.config().auth.capabilities,
@@ -588,7 +593,7 @@ fn linked_phone(peers: &[PeerDevice], id: &str) -> Result<PeerDevice, EngineErro
 // uniffi export
 // ------------------------------------------------------------------------------------------------
 
-/// A change of the Mac's session or power state the engine reacts to ([`EngineCore::system_event`]).
+/// A change of the computer's session or power state the engine reacts to ([`EngineCore::system_event`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum SystemEvent {
     ScreenLocked,

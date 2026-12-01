@@ -330,6 +330,27 @@ async fn command_and_option_editing_keys_go_as_the_phones() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_pc_keyboards_alt_stays_alt_with_the_editing_keys() {
+    const LEFT: u16 = 0x7B;
+    const BACKSPACE: u16 = 0x33;
+
+    for (key, usage) in [(LEFT, 0x50), (BACKSPACE, 0x2A)] {
+        let (mut p, sink) = pipe();
+        p.pc_key(LEFT_OPTION, KeyAction::Down, FLAG_OPTION);
+
+        p.pc_key(key, KeyAction::Down, FLAG_OPTION);
+        p.pc_key(key, KeyAction::Up, FLAG_OPTION);
+        assert_eq!(key_changes(&sink, &InputState::default()), [0xE2, usage, usage], "key {key:#x} goes with Alt only");
+        assert_eq!(key_counter(&sink, 0xE2), 1, "Alt stays down");
+    }
+
+    // Tab is sent from a PC's keyboard too.
+    let (mut p, sink) = pipe();
+    p.pc_key(0x30, KeyAction::Down, 0);
+    assert_eq!(key_counter(&sink, 0x2B), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_caps_lock_press_that_leaves_the_macs_state_is_not_sent() {
     let (mut p, sink) = pipe();
     p.focus(true, false);
@@ -369,7 +390,7 @@ async fn a_key_after_option_was_released_releases_the_held_keys() {
 #[tokio::test(start_paused = true)]
 async fn caps_lock_is_brought_to_the_macs_on_the_first_key_after_a_focus_change() {
     let (mut p, sink) = pipe();
-    // The phone starts with Caps Lock off; the Mac has it on.
+    // The phone starts with Caps Lock off; the computer has it on.
     p.focus(true, true);
     assert_eq!(key_counter(&sink, 0x39), 0, "nothing until a key is pressed");
 

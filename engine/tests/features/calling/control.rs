@@ -119,6 +119,19 @@ async fn a_lost_channel_ends_the_calls_until_the_connection_is_set_up_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn shutting_down_closes_the_channel_and_nothing_sets_it_up_again() {
+    let world = ready().await;
+
+    world.calling.control().shut_down();
+    assert!(!world.ag.channel_open());
+    assert_eq!(status(&world), ControlStatus::Off);
+
+    world.calling.foreground();
+    assert_eq!(world.calling.control().connect().await, ControlStatus::Off);
+    assert_eq!(world.ag.opened().len(), 1, "no channel opened after the shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_incoming_call_shows_its_contact_and_answering_tracks_it() {
     let world = ready().await;
     world.ag.ring("+15550100");
