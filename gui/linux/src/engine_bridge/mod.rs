@@ -6,7 +6,9 @@
 //! the sign-in page in `web_sign_in`. Each part of the app (`area_*`, `mirroring`) adds the
 //! invokables and handlers of its own, and `features` routes `query` and `perform` names to them.
 
+use std::ops::Deref;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cxx_qt_lib::QString;
 use phonelink_engine::api::engine::Engine;
@@ -71,7 +73,7 @@ pub struct EngineBridgeRust {
     messaging_revision: i32,
     mirror_keyboard: Keyboard,
     phone_mount: Option<fuser::BackgroundSession>,
-    runtime: tokio::runtime::Runtime,
+    runtime: EngineRuntime,
     engine: Option<Arc<Engine>>,
     notifier: Option<Arc<FreedesktopNotifier>>,
     sign_in: Option<SignInPage>,
@@ -83,6 +85,30 @@ pub struct EngineBridgeRust {
     window_focused: bool,
     /// What each part of the app keeps between calls.
     areas: Areas,
+}
+
+/// How long the app's exit waits for the engine's blocking calls once its tasks are gone.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The engine's runtime. Its drop does not wait past [`RUNTIME_SHUTDOWN_TIMEOUT`]: a blocking call such as
+/// the hands-free channel's read loop runs while the engine lives, and threads outside the bridge keep the
+/// engine alive until the process ends.
+struct EngineRuntime(Option<tokio::runtime::Runtime>);
+
+impl Deref for EngineRuntime {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("the runtime is only taken by drop")
+    }
+}
+
+impl Drop for EngineRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+        }
+    }
 }
 
 /// The state of each part of the app, which its `area_*` module (or `mirroring`) defines.
@@ -130,7 +156,7 @@ impl Default for EngineBridgeRust {
             messaging_revision: 0,
             mirror_keyboard: Keyboard::default(),
             phone_mount: None,
-            runtime: tokio::runtime::Runtime::new().expect("the engine's tokio runtime starts"),
+            runtime: EngineRuntime(Some(tokio::runtime::Runtime::new().expect("the engine's tokio runtime starts"))),
             engine: None,
             notifier: None,
             sign_in: None,
