@@ -14,7 +14,7 @@ use tracing::{info, warn};
 
 use crate::engine_bridge::EngineBridge;
 use crate::engine_bridge::features::{Failure, Revision};
-use crate::{images, system, user_text};
+use crate::{images, restart, system, user_text};
 
 /// How long quitting waits at most for the phone session to end: the phone notices a computer that vanished.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -49,9 +49,10 @@ impl EngineBridge {
         }
     }
 
-    /// SIGTERM (the desktop session ending, `systemctl --user stop`, `kill`) and SIGINT (Ctrl+C in a
-    /// terminal) quit the way the Quit command does: the phone session stops, for a bounded time, before
-    /// the app exits. A second signal exits at once.
+    /// SIGTERM (the desktop session ending, `systemctl --user stop`, `kill`, the package's removal) and
+    /// SIGINT (Ctrl+C in a terminal) quit the way the Quit command does: the phone session stops, for a
+    /// bounded time, before the app exits. A second signal exits at once. SIGUSR1 (the package's upgrade)
+    /// quits the same way and then runs the upgraded program ([`crate::restart`]).
     pub(in crate::engine_bridge) fn watch_quit_signals(mut self: Pin<&mut Self>) {
         if self.areas.shell.quit_signals_watched {
             return;
@@ -82,6 +83,22 @@ impl EngineBridge {
                 }
             });
         }
+
+        let mut upgraded = match signal(SignalKind::user_defined1()) {
+            Ok(signals) => signals,
+            Err(e) => {
+                warn!(error = %e, "the upgrade's signal is not watched; it ends the app at once");
+                return;
+            }
+        };
+        let thread = self.qt_thread();
+        self.runtime.spawn(async move {
+            if upgraded.recv().await.is_some() {
+                info!("Phone Link was upgraded; it quits and starts again");
+                restart::request();
+                let _ = thread.queue(|bridge| bridge.shell_quit());
+            }
+        });
     }
 
     /// Ends the phone session, but never holds up quitting for long; then the shell's QML quits.

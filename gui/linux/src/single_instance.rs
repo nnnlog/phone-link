@@ -91,6 +91,13 @@ pub fn claim(link: Option<&str>) -> Claim {
     }
 }
 
+/// Gives up the name before the process ends, so that a copy started next claims it.
+pub fn release(connection: &Connection) {
+    if let Err(e) = connection.release_name(NAME) {
+        tracing::warn!(error = %e, "the app's name on the session bus was not released");
+    }
+}
+
 /// Sets what showing the window does, for a later copy's request.
 pub fn on_show(show: impl Fn() + Send + Sync + 'static) {
     let _ = SHOW.set(Box::new(show));
