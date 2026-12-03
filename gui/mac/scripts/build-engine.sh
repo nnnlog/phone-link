@@ -50,19 +50,40 @@ if ! "${cargo_env[@]}" which cargo >/dev/null; then
 fi
 
 cd "$engine_dir"
+rust_build=(cargo rustc -p phonelink-engine --lib --crate-type staticlib --target-dir target/app)
 case "$profile" in
-    debug) "${cargo_env[@]}" cargo rustc -p phonelink-engine --lib --crate-type staticlib --target-dir target/app ;;
-    release) "${cargo_env[@]}" cargo rustc -p phonelink-engine --lib --crate-type staticlib --release --target-dir target/app ;;
+    debug) ;;
+    release) rust_build+=(--release) ;;
     *)
         echo "error: ENGINE_PROFILE must be debug or release, not '$profile'" >&2
         exit 1
         ;;
 esac
 
+if [[ -n "${BUILT_PRODUCTS_DIR:-}" ]]; then
+    archives=()
+    read -r -a architectures <<< "${ARCHS:?Xcode did not supply ARCHS}"
+    for arch in "${architectures[@]}"; do
+        case "$arch" in
+            arm64) target=aarch64-apple-darwin ;;
+            x86_64) target=x86_64-apple-darwin ;;
+            *)
+                echo "error: unsupported macOS architecture '$arch'" >&2
+                exit 1
+                ;;
+        esac
+        "${cargo_env[@]}" "${rust_build[@]}" --target "$target"
+        archives+=("target/app/$target/$profile/libphonelink_engine.a")
+    done
+else
+    "${cargo_env[@]}" "${rust_build[@]}"
+    archives=("target/app/$profile/libphonelink_engine.a")
+fi
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "${cargo_env[@]}" cargo run --quiet -p phonelink-engine --target-dir target/bindgen --features bindgen-cli --bin uniffi-bindgen -- \
-    generate --library "target/app/$profile/libphonelink_engine.a" --language swift --out-dir "$tmp"
+    generate --library "${archives[0]}" --language swift --out-dir "$tmp"
 
 for written in "$tmp"/*.swift; do
     name="$(basename "$written" .swift)"
@@ -92,4 +113,14 @@ for name in "${BINDINGS[@]}"; do
 done
 if ! cmp -s "$joined" "$out_dir/phonelink_engineFFI.modulemap"; then
     cp "$joined" "$out_dir/phonelink_engineFFI.modulemap"
+fi
+
+if [[ -n "${BUILT_PRODUCTS_DIR:-}" ]]; then
+    library="$BUILT_PRODUCTS_DIR/libphonelink_engine.a"
+    archive="${archives[0]}"
+    if (( ${#archives[@]} > 1 )); then
+        archive="$tmp/libphonelink_engine.a"
+        xcrun lipo -create "${archives[@]}" -output "$archive"
+    fi
+    cmp -s "$archive" "$library" || cp "$archive" "$library"
 fi

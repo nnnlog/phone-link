@@ -188,6 +188,13 @@ report, save the log from Settings › Advanced › Log. Personal details in the
 
 You need Xcode 26 or later, Rust, [`just`](https://github.com/casey/just) and `python3`.
 
+> [!IMPORTANT]
+> `just dmg` requires the Rust standard libraries for Intel and Apple silicon:
+>
+> ```bash
+> rustup target add aarch64-apple-darwin x86_64-apple-darwin
+> ```
+
 ```bash
 git clone https://github.com/nnnlog/phone-link.git
 cd phone-link
