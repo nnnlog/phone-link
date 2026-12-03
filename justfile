@@ -99,7 +99,7 @@ cli *args:
 
 # Build the app (Debug or Release); the build also builds the engine and regenerates the bindings
 gui-build config="Debug":
-    {{xcodebuild}} -configuration {{config}} build
+    {{xcodebuild}} {{ if config == "Release" { "-destination generic/platform=macOS" } else { "" } }} -configuration {{config}} build
 
 # Run the app's unit tests
 gui-test:

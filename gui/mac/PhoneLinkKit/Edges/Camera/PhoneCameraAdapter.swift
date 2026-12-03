@@ -198,9 +198,10 @@ final class CameraOutput: @unchecked Sendable {
     func video(_ unit: Data, show: Bool) -> Bool {
         guard let picture = decodeLock.withLock({ decoder.decode(unit) }) else { return false }
         if show {
+            let pendingPicture = OSAllocatedUnfairLock(uncheckedState: picture)
             queue.async { [self] in
                 stopAnimation()
-                guard let frame = frames.frame(from: picture) else {
+                guard let frame = pendingPicture.withLockUnchecked({ frames.frame(from: $0) }) else {
                     frameDropped()
                     return
                 }

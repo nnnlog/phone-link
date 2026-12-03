@@ -224,16 +224,15 @@ final class MirrorAudioPlayer: @unchecked Sendable {
         packet.packetCount = 1
         packet.byteLength = UInt32(bytes.count)
 
-        final class Once: @unchecked Sendable { var given = false }
-        let once = Once()
+        let pendingPacket = OSAllocatedUnfairLock<AVAudioCompressedBuffer?>(uncheckedState: packet)
         var error: NSError?
         let status = converter.convert(to: pcm, error: &error) { _, status in
-            if once.given {
-                status.pointee = .noDataNow
-                return nil
+            let packet = pendingPacket.withLockUnchecked { stored in
+                let packet = stored
+                stored = nil
+                return packet
             }
-            once.given = true
-            status.pointee = .haveData
+            status.pointee = packet == nil ? .noDataNow : .haveData
             return packet
         }
 

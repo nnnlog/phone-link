@@ -280,16 +280,14 @@ private enum CoreBluetoothPairingReply {
 
         let typeSelector = NSSelectorFromString("currentPairingType")
         let respondSelector = NSSelectorFromString("respondToPairingRequest:type:accept:data:")
-        guard pair.responds(to: typeSelector), let respondTarget = agent as? NSObject,
-              respondTarget.responds(to: respondSelector)
-        else {
+        guard pair.responds(to: typeSelector), agent.responds(to: respondSelector) else {
             throw PairingError.Failed(reason: "the pairing agent cannot answer")
         }
 
         let type = unsafeBitCast(pair.method(for: typeSelector), to: PairingType.self)(pair, typeSelector)
-        let respond = unsafeBitCast(respondTarget.method(for: respondSelector), to: Respond.self)
+        let respond = unsafeBitCast(agent.method(for: respondSelector), to: Respond.self)
         let data: NSDictionary = ["kCBMsgArgPairingPasskey": NSNumber(value: passkey)]
-        respond(respondTarget, respondSelector, peer, type, accept, data)
+        respond(agent, respondSelector, peer, type, accept, data)
     }
 
     private static func object(_ target: AnyObject, _ selector: String) throws -> NSObject {

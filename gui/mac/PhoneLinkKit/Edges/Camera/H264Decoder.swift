@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import os
 import VideoToolbox
 
 /// Decodes the phone's H.264 stream, one Annex-B access unit at a time: a unit carrying SPS and PPS
@@ -33,10 +34,10 @@ final class H264Decoder {
 
         guard !slices.isEmpty, let session, let format else { return nil }
         guard let sample = Self.sample(slices, format: format) else { return nil }
-        var picture: CVPixelBuffer?
+        let picture = OSAllocatedUnfairLock<CVPixelBuffer?>(uncheckedState: nil)
         let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { status, _, image, _, _ in
             if status == noErr {
-                picture = image
+                picture.withLockUnchecked { $0 = image }
             }
         }
 
@@ -44,7 +45,7 @@ final class H264Decoder {
         if status == kVTInvalidSessionErr {
             reset()
         }
-        return picture
+        return picture.withLockUnchecked { $0 }
     }
 
     /// Forgets the stream: the next unit must carry its parameters.

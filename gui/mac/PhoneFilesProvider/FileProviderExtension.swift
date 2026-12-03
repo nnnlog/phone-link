@@ -289,7 +289,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         // so a delete from the Finder cannot be told from any other process's. The phone keeps deleted
         // files in its recycle bin.
         HostConnection.shared.withHost({ finish($0) }) { [domainID, weak self] host in
-            host.delete(domain: domainID, identifier: engineIdentifier(identifier)) { error in
+            host.delete(domain: domainID, identifier: engineIdentifier(identifier)) { [weak self] error in
                 guard let error = providerError(error) else { return finish(nil) }
 
                 // Unreachable: the system tries again later. Anything else stays on the phone.
