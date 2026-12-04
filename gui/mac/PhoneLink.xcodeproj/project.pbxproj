@@ -633,10 +633,8 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_TESTABILITY = YES;
@@ -659,10 +657,8 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENGINE_PROFILE = release;
@@ -676,6 +672,8 @@
 			buildSettings = {
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -685,6 +683,8 @@
 			buildSettings = {
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
@@ -694,6 +694,8 @@
 			buildSettings = {
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -703,6 +705,8 @@
 			buildSettings = {
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
@@ -730,6 +734,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PHONELINK_BUNDLE_ID)";
 				PRODUCT_NAME = PhoneLink;
 				PROVISIONING_PROFILE_SPECIFIER = "$(PHONELINK_APP_PROFILE)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 6.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -762,6 +768,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PHONELINK_BUNDLE_ID)";
 				PRODUCT_NAME = PhoneLink;
 				PROVISIONING_PROFILE_SPECIFIER = "$(PHONELINK_APP_PROFILE)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 6.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -779,6 +787,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PHONELINK_BUNDLE_ID).kit-tests";
 				INFOPLIST_FILE = "PhoneLinkKitTests-Info.plist";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 6.0;
 				TEST_HOST = "";
 				OTHER_LDFLAGS = (
@@ -797,6 +807,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PHONELINK_BUNDLE_ID).kit-tests";
 				INFOPLIST_FILE = "PhoneLinkKitTests-Info.plist";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Generated/phonelink_engineFFI.modulemap";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Generated";
 				SWIFT_VERSION = 6.0;
 				TEST_HOST = "";
 				OTHER_LDFLAGS = (

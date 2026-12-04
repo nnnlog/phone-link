@@ -91,7 +91,9 @@ func encodedKeyFrame() throws -> Data {
     )
 
     let session = try #require(created)
-    var unit = Data()
+    // The output handler runs before `VTCompressionSessionCompleteFrames` returns.
+    final class Unit: @unchecked Sendable { var data = Data() }
+    let unit = Unit()
     let startCode = Data([0, 0, 0, 1])
 
     let status = VTCompressionSessionEncodeFrame(
@@ -106,7 +108,7 @@ func encodedKeyFrame() throws -> Data {
             var pointer: UnsafePointer<UInt8>?
             var size = 0
             CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &pointer, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
-            unit += startCode + Data(bytes: pointer!, count: size)
+            unit.data += startCode + Data(bytes: pointer!, count: size)
         }
 
         let block = CMSampleBufferGetDataBuffer(sample)!
@@ -118,7 +120,7 @@ func encodedKeyFrame() throws -> Data {
         var offset = 0
         while offset + 4 <= bytes.count {
             let size = bytes[offset ..< offset + 4].reduce(0) { $0 << 8 | Int($1) }
-            unit += startCode + bytes[offset + 4 ..< offset + 4 + size]
+            unit.data += startCode + bytes[offset + 4 ..< offset + 4 + size]
             offset += 4 + size
         }
     }
@@ -126,7 +128,7 @@ func encodedKeyFrame() throws -> Data {
     #expect(status == noErr)
     VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
     VTCompressionSessionInvalidate(session)
-    return unit
+    return unit.data
 }
 
 @Test func anAnnexBKeyFrameDecodesToAPicture() throws {

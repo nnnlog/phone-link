@@ -196,8 +196,10 @@ final class CameraOutput: @unchecked Sendable {
 
     /// Decodes `unit`; shows the picture when `show`. `true` when it decoded to a picture.
     func video(_ unit: Data, show: Bool) -> Bool {
-        guard let picture = decodeLock.withLock({ decoder.decode(unit) }) else { return false }
+        guard let decoded = decodeLock.withLock({ decoder.decode(unit) }) else { return false }
         if show {
+            // Each decode makes a new buffer, which only `queue` uses from here on.
+            nonisolated(unsafe) let picture = decoded
             queue.async { [self] in
                 stopAnimation()
                 guard let frame = frames.frame(from: picture) else {

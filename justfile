@@ -5,6 +5,12 @@ export DEVELOPER_DIR := env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/D
 
 xcodebuild := "xcodebuild -project gui/mac/PhoneLink.xcodeproj -scheme PhoneLink -derivedDataPath gui/mac/build/DerivedData"
 
+# Builds and tests run on this Mac; archives are built for any Mac. Without a destination xcodebuild picks
+# the first of the Mac's several matching ones and warns.
+host_arch := `uname -m`
+this_mac := "-destination 'platform=macOS,arch=" + host_arch + "'"
+any_mac := "-destination 'generic/platform=macOS'"
+
 # List the recipes
 default:
     @just --list --unsorted
@@ -99,11 +105,11 @@ cli *args:
 
 # Build the app (Debug or Release); the build also builds the engine and regenerates the bindings
 gui-build config="Debug":
-    {{xcodebuild}} -configuration {{config}} build
+    {{xcodebuild}} {{this_mac}} -configuration {{config}} build
 
 # Run the app's unit tests
 gui-test:
-    {{xcodebuild}} -configuration Debug test
+    {{xcodebuild}} {{this_mac}} -configuration Debug test
 
 # Build Debug and bring gui/mac/PhoneLink/Localizable.xcstrings up to date with the strings the app and
 # PhoneLinkKit use (scripts/sync-strings.sh); translations are kept
@@ -142,7 +148,7 @@ distribution_app := distribution_dir / "PhoneLink.app"
 # gui/mac/Version.xcconfig for each one, or a Mac that has the camera extension keeps its older copy.
 # Archive, sign with Developer ID and package the app for other Macs as gui/mac/build/developer-id/PhoneLink-<version>.dmg
 distribute:
-    {{xcodebuild}} -configuration Release archive -archivePath {{release_archive}}
+    {{xcodebuild}} {{any_mac}} -configuration Release archive -archivePath {{release_archive}}
     rm -rf {{distribution_dir}}
     xcodebuild -exportArchive -archivePath {{release_archive}} -exportPath {{distribution_dir}} -exportOptionsPlist gui/mac/ExportOptions-DeveloperID.plist -allowProvisioningUpdates
     codesign --verify --deep --strict {{distribution_app}}
@@ -157,7 +163,7 @@ notarized_dir := "gui/mac/build/notarized"
 # it. Same needs and version rule as `distribute`.
 # Archive, notarize and package the app for other Macs as gui/mac/build/notarized/PhoneLink-<version>.dmg
 distribute-notarized:
-    {{xcodebuild}} -configuration Release archive -archivePath {{release_archive}}
+    {{xcodebuild}} {{any_mac}} -configuration Release archive -archivePath {{release_archive}}
     gui/mac/scripts/notarize.sh {{release_archive}} {{notarized_dir}}
     gui/mac/scripts/make-dmg.sh {{notarized_dir}}/PhoneLink.app {{notarized_dir}}
 

@@ -78,11 +78,10 @@ struct PhoneAppsModelTests {
 
     @Test func aTaskOpensItsDocumentOnThisMacOrInTheBrowser() {
         let api = FakePhoneApps()
-        var opened: [URL] = []
-        var opens = true
+        let opener = FakeOpener()
         let model = PhoneAppsModel(api: api, hub: EngineEventHub(), openURL: { url in
-            opened.append(url)
-            return opens
+            opener.opened.append(url)
+            return opener.opens
         })
 
         let task = RecentAppItem(
@@ -93,11 +92,11 @@ struct PhoneAppsModelTests {
         model.openOnMac(task)
         model.openInBrowser(task)
         // Foundation percent-encodes the characters a URL cannot hold (`|`); the scheme picks the app.
-        #expect(opened.map(\.scheme) == ["ms-word", "https"])
-        #expect(opened.last?.absoluteString == "https://example.com/r.docx")
+        #expect(opener.opened.map(\.scheme) == ["ms-word", "https"])
+        #expect(opener.opened.last?.absoluteString == "https://example.com/r.docx")
         #expect(model.failure == nil)
 
-        opens = false
+        opener.opens = false
         model.openInBrowser(task)
         #expect(model.failure?.title == "Couldn't Open the Document")
     }
@@ -346,6 +345,13 @@ struct PhoneAppsHostAdapterTests {
         #expect(!host.canOpenUri(uri: "ms-excel:ofe|u|https://x/y.xlsx"))
         #expect(!host.canOpenUri(uri: "no scheme"))
     }
+}
+
+/// The URLs the model opened, and whether opening succeeds; the model opens on the main actor.
+@MainActor
+private final class FakeOpener {
+    var opened: [URL] = []
+    var opens = true
 }
 
 private final class FakePhoneApps: PhoneAppsApiProtocol, @unchecked Sendable {

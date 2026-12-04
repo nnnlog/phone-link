@@ -95,7 +95,7 @@ private final class WallpaperApiFake: WallpaperApiProtocol, @unchecked Sendable 
 }
 
 /// A defaults domain that lives only in memory.
-private final class WallpaperTestDefaults: UserDefaults, @unchecked Sendable {
+private final class WallpaperTestDefaults: UserDefaults {
     private var values: [String: Any] = [:]
 
     init() {

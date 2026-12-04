@@ -33,10 +33,13 @@ final class H264Decoder {
 
         guard !slices.isEmpty, let session, let format else { return nil }
         guard let sample = Self.sample(slices, format: format) else { return nil }
-        var picture: CVPixelBuffer?
+
+        // The output handler runs before the wait below returns, and only this call reads the picture.
+        final class Decoded: @unchecked Sendable { var picture: CVPixelBuffer? }
+        let decoded = Decoded()
         let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { status, _, image, _, _ in
             if status == noErr {
-                picture = image
+                decoded.picture = image
             }
         }
 
@@ -44,7 +47,7 @@ final class H264Decoder {
         if status == kVTInvalidSessionErr {
             reset()
         }
-        return picture
+        return decoded.picture
     }
 
     /// Forgets the stream: the next unit must carry its parameters.

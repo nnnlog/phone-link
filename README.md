@@ -208,11 +208,12 @@ Builds for other Macs need a team with Developer ID certificates: `just distribu
 
 ### Linux
 
-You need Rust 1.89 or later, `just`, a C++ compiler, CMake, and the development files of Qt 6, PulseAudio
-and the SBC codec library. On Ubuntu:
+You need Rust 1.89 or later, `just`, a C++ compiler, CMake, the LLVM linker `lld`, and the development files
+of Qt 6, PulseAudio and the SBC codec library. Without `lld` the build links with `gold`, which Rust warns is
+deprecated, or with the system linker, which may fail. On Ubuntu:
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev qt6-declarative-dev qt6-webengine-dev libpulse-dev libsbc-dev
+sudo apt install build-essential cmake lld qt6-base-dev qt6-declarative-dev qt6-webengine-dev libpulse-dev libsbc-dev
 ```
 
 In a clone of the repository, `just linux-run` builds and runs the app, and `just linux-deb` or
