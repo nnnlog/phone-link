@@ -11,13 +11,17 @@
 # or stops exporting uniffi items fails here until both lists change.
 #
 # Xcode runs this as the first build phase of the PhoneLinkEngine target with ENGINE_PROFILE set by the
-# configuration (Debug: debug, Release: release). It also runs by hand from any directory.
+# configuration (Debug: debug, Release: release) and ARCHS by the build: the run destination's
+# architecture in Debug, arm64 and x86_64 in Release and archives. It also runs by hand from any
+# directory, for this Mac's architecture.
 #
 # The package's manifest lists only the `lib` crate type, so `cargo test` and `cargo build` do not link a
-# static library they do not use; this script asks for one with `cargo rustc --crate-type staticlib`.
-# The library builds in target/app and the bindgen binary in target/bindgen. Cargo names a static
-# library without a hash, so a static library built with other features in the same target directory
-# would replace the one the app links.
+# static library they do not use; this script asks for one with `cargo rustc --crate-type staticlib`,
+# once per architecture (target/app/<rust target>/), and joins them with lipo into
+# target/app/universal/<profile>/libphonelink_engine.a, the library the app links. That file is replaced
+# only when it changed, so an unchanged engine relinks nothing. The bindgen binary builds in
+# target/bindgen. Cargo names a static library without a hash, so a static library built with other
+# features in the same target directory would replace the one the app links.
 #
 # Cargo runs with a clean environment: Xcode exports SDKROOT, MACOSX_DEPLOYMENT_TARGET, CC and friends,
 # which would otherwise change the build with Xcode's settings.
@@ -49,20 +53,46 @@ if ! "${cargo_env[@]}" which cargo >/dev/null; then
     exit 1
 fi
 
-cd "$engine_dir"
 case "$profile" in
-    debug) "${cargo_env[@]}" cargo rustc -p phonelink-engine --lib --crate-type staticlib --target-dir target/app ;;
-    release) "${cargo_env[@]}" cargo rustc -p phonelink-engine --lib --crate-type staticlib --release --target-dir target/app ;;
+    debug | release) ;;
     *)
         echo "error: ENGINE_PROFILE must be debug or release, not '$profile'" >&2
         exit 1
         ;;
 esac
 
+slices=()
+for arch in ${ARCHS:-$(uname -m)}; do
+    case "$arch" in
+        arm64) triple=aarch64-apple-darwin ;;
+        x86_64) triple=x86_64-apple-darwin ;;
+        *)
+            echo "error: the engine has no Rust target for the architecture '$arch'" >&2
+            exit 1
+            ;;
+    esac
+
+    cd "$engine_dir"
+    if [ "$profile" = release ]; then
+        "${cargo_env[@]}" cargo rustc -p phonelink-engine --lib --crate-type staticlib --release --target "$triple" --target-dir target/app
+    else
+        "${cargo_env[@]}" cargo rustc -p phonelink-engine --lib --crate-type staticlib --target "$triple" --target-dir target/app
+    fi
+    slices+=("target/app/$triple/$profile/libphonelink_engine.a")
+done
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+lib_dir="target/app/universal/$profile"
+mkdir -p "$lib_dir"
+lipo -create "${slices[@]}" -output "$tmp/libphonelink_engine.a"
+if ! cmp -s "$tmp/libphonelink_engine.a" "$lib_dir/libphonelink_engine.a"; then
+    cp "$tmp/libphonelink_engine.a" "$lib_dir/libphonelink_engine.a"
+fi
+
+# Every slice exports the same uniffi items; the first one's are read.
 "${cargo_env[@]}" cargo run --quiet -p phonelink-engine --target-dir target/bindgen --features bindgen-cli --bin uniffi-bindgen -- \
-    generate --library "target/app/$profile/libphonelink_engine.a" --language swift --out-dir "$tmp"
+    generate --library "${slices[0]}" --language swift --out-dir "$tmp"
 
 for written in "$tmp"/*.swift; do
     name="$(basename "$written" .swift)"

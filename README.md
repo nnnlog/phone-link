@@ -81,9 +81,9 @@ You need an Android phone with Link to Windows.
 
 ### macOS
 
-You need macOS 14 or later. Get `PhoneLink-<version>.dmg` from
-[Releases](https://github.com/nnnlog/phone-link/releases/latest), open it and drag Phone Link into
-Applications.
+You need macOS 14 or later, on a Mac with Apple silicon or an Intel processor. Get
+`PhoneLink-<version>.dmg` from [Releases](https://github.com/nnnlog/phone-link/releases/latest), open it
+and drag Phone Link into Applications.
 
 The app checks for updates once a day. To change that or get beta versions, go to Settings ›
 General › Updates.
@@ -186,15 +186,18 @@ report, save the log from Settings › Advanced › Log. Personal details in the
 
 ### macOS
 
-You need Xcode 26 or later, Rust, [`just`](https://github.com/casey/just) and `python3`.
+You need Xcode 26 or later, Rust with its two macOS targets, [`just`](https://github.com/casey/just) and
+`python3`.
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 git clone https://github.com/nnnlog/phone-link.git
 cd phone-link
 just dmg
 ```
 
-This builds `gui/mac/build/PhoneLink-<version>.dmg`. Run `just` to list the other recipes.
+This builds `gui/mac/build/PhoneLink-<version>.dmg`, one app for Apple silicon and Intel Macs. Run `just`
+to list the other recipes.
 
 To sign with your own team, set it in `gui/mac/Signing.local.xcconfig` as
 [`gui/mac/Signing.xcconfig`](gui/mac/Signing.xcconfig) describes. Without a team the app is signed ad-hoc, and

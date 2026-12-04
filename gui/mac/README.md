@@ -11,8 +11,10 @@ Every command is a recipe in the [`justfile`](../../justfile) at the repository 
 with what each does.
 
 The first build phase (`scripts/build-engine.sh`, in the `PhoneLinkEngine` target) runs `cargo build` for
-the configuration's profile (Debug → `debug`, Release → `release`) and regenerates the bindings into
-`Generated/` (gitignored), replacing a file only when it changed. The library builds in
+the configuration's profile (Debug → `debug`, Release → `release`) and for each architecture the build
+makes (Debug: the run destination's; Release: `arm64` and `x86_64`, one app for Apple silicon and Intel
+Macs), joins them with `lipo`, and regenerates the bindings into `Generated/` (gitignored), replacing a
+file only when it changed. The library builds in
 `engine/target/app/` and the bindgen binary in `target/bindgen/`, apart from `target/debug/`: cargo
 names a static library without a hash, so a build with other features in the same directory —
 `cargo test`'s dev-dependency features, the bindgen binary's `bindgen-cli` — would replace the one the

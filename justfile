@@ -57,8 +57,8 @@ engine-bindings-baseline: engine-bindings
 engine-fmt:
     cd engine && cargo fmt
 
-# Generate the Swift bindings from the debug static library (engine/target/app/, where the app build
-# makes it) into engine/target/uniffi/ (the app build makes its own)
+# Generate the Swift bindings from a debug static library for this Mac, built in engine/target/app/ beside
+# the app build's, into engine/target/uniffi/ (the app build makes its own)
 engine-bindings:
     cd engine && cargo rustc -p phonelink-engine --lib --crate-type staticlib --target-dir target/app
     cd engine && cargo run -p phonelink-engine --target-dir target/bindgen --features bindgen-cli --bin uniffi-bindgen -- generate --library target/app/debug/libphonelink_engine.a --language swift --out-dir target/uniffi
