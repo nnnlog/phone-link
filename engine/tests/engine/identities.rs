@@ -5,9 +5,10 @@
 //! session follows the computer's lock, the per-phone switch and the phone's Link to Windows version.
 //!
 //! A CDEH session change or an App-layer connect that starts nothing sends nothing either: the tests
-//! wait for its line in the engine's log (`support/session_log`), written once it has run, before
-//! they check that nothing started. The CDEH changes run in arrival order, so a later change's line
-//! also says that every change before it has run.
+//! read its line in the engine's log (`support/session_log`), written once it has run, rather than
+//! count what reaches the hub, where the transport's own traffic (acknowledgements, the presence they
+//! renew, its reconnects) carries on beside the test. The CDEH changes run in arrival order, so a later
+//! change's line also says that every change before it has run.
 
 use crate::support::auth_world;
 use crate::support::engine_world as world;
@@ -34,6 +35,24 @@ use world::World;
 /// The App layer's connects for a wake or an unlock to `phone` have all ended, and there was one.
 fn unlock_or_wake_connect_ended(phone: &DcgClient) -> bool {
     session_log::connects_ended(phone, "UnlockOrWake").is_some_and(|n| n > 0)
+}
+
+/// The `data` of every wake the CDEH identity sent, in order, without the cancel wakes (`DCG-NoOp`): a
+/// stop that interrupts a wait for the phone sends one, which wakes nothing.
+fn cdeh_wakes(w: &World) -> Vec<serde_json::Value> {
+    w.h.dcg
+        .of("Wake")
+        .into_iter()
+        .filter(|r| r.header("dcg-appid") == Some(PROFILE_WEA.package_family))
+        .map(|r| r.json()["data"].clone())
+        .filter(|data| data["DCG-NoOp"] != "True")
+        .collect()
+}
+
+/// A wake's `data` asks for a new session and ignores the device-disabled status, as a CDEH session
+/// start's does.
+fn new_session(data: &serde_json::Value) -> bool {
+    data["DCG-RequestNewSession"] == "True" && data["IgnoreDeviceDisabledStatus"] == "True"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -140,17 +159,6 @@ async fn the_cdeh_session_stops_on_lock_and_starts_again_on_unlock() {
 
     let cdeh = engine.cdeh.as_ref().expect("the CDEH identity's stack");
     let phone = w.phone();
-    let cdeh_wakes = || {
-        w.h.dcg
-            .of("Wake")
-            .into_iter()
-            .filter(|r| r.header("dcg-appid") == Some(PROFILE_WEA.package_family))
-            .map(|r| r.json()["data"].clone())
-            .collect::<Vec<_>>()
-    };
-    let new_session = |data: &serde_json::Value| {
-        data["DCG-RequestNewSession"] == "True" && data["IgnoreDeviceDisabledStatus"] == "True"
-    };
 
     // The hub announces the connection it accepts, after which the PC wakes the phone.
     assert!(eventually(Duration::from_secs(20), || !w.hub.sessions().is_empty()).await, "a hub connection");
@@ -160,9 +168,9 @@ async fn the_cdeh_session_stops_on_lock_and_starts_again_on_unlock() {
     }
 
     assert!(
-        eventually(Duration::from_secs(20), || cdeh_wakes().iter().any(new_session)).await,
+        eventually(Duration::from_secs(20), || cdeh_wakes(&w).iter().any(new_session)).await,
         "the start wakes the phone for a new session: {:?}",
-        cdeh_wakes()
+        cdeh_wakes(&w)
     );
 
     lock.set(LockState::Locked);
@@ -172,7 +180,7 @@ async fn the_cdeh_session_stops_on_lock_and_starts_again_on_unlock() {
         "the lock stops the CDEH session"
     );
 
-    let (wakes, negotiates) = (cdeh_wakes().len(), w.hub.negotiates().len());
+    let wakes = cdeh_wakes(&w).len();
     let changes = session_log::changes(&phone).len();
 
     engine.system_event(SystemEvent::DidWake);
@@ -190,7 +198,6 @@ async fn the_cdeh_session_stops_on_lock_and_starts_again_on_unlock() {
     );
 
     assert_eq!(cdeh.sessions.phase(&phone), SessionPhase::Stopped, "a wake while locked starts nothing");
-    assert_eq!((cdeh_wakes().len(), w.hub.negotiates().len()), (wakes, negotiates), "nothing reached the hub");
 
     // The unlock event starts it even before the lock test reads unlocked.
     engine.system_event(SystemEvent::ScreenUnlocked);
@@ -209,9 +216,9 @@ async fn the_cdeh_session_stops_on_lock_and_starts_again_on_unlock() {
     }
 
     assert!(
-        eventually(Duration::from_secs(20), || cdeh_wakes()[wakes..].iter().any(new_session)).await,
+        eventually(Duration::from_secs(20), || cdeh_wakes(&w)[wakes..].iter().any(new_session)).await,
         "the unlock wakes the phone again for a new session: {:?}",
-        &cdeh_wakes()[wakes..]
+        &cdeh_wakes(&w)[wakes..]
     );
 
     assert_ne!(cdeh.sessions.phase(&phone), SessionPhase::Stopped);
@@ -260,9 +267,15 @@ async fn the_app_layer_rides_the_cdeh_connection() {
     assert!(!engine.phone_connected());
 }
 
-/// The per-phone switch drives the CDEH session as CDEH's does: turning it off stops the session, and
-/// the App layer's connects start nothing while it is off; turning it on starts it again with a new
-/// connection whose trace state names the trigger.
+/// The per-phone switch drives the CDEH session as CDEH's does: turning it off stops the session; while
+/// it is off a wake's session start is refused for it and the App layer's connect starts nothing;
+/// turning it on starts the session again with its own trigger.
+///
+/// The phone is quiet ([`World::quiesce`]) before it is switched off. Otherwise its acknowledgement of
+/// the stop's `/PlatformDisconnectRequest`, or of anything the PC sent before, can reach the PC after
+/// the wake's system reset removed it from the hub's set: the phone is back on the hub, the stopped
+/// session counts as connected again, and the App layer's connect rides it instead of asking the
+/// switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_per_phone_switch_stops_and_starts_the_cdeh_session() {
     session_log::install();
@@ -275,6 +288,7 @@ async fn the_per_phone_switch_stops_and_starts_the_cdeh_session() {
     engine.start(None).await.expect("start sequence");
     let phone = w.phone();
     w.connect_phone(|| engine.phone_connected()).await;
+    w.quiesce().await;
 
     engine.switches.set_enabled(&phone, false).expect("switch off");
     assert!(
@@ -282,8 +296,8 @@ async fn the_per_phone_switch_stops_and_starts_the_cdeh_session() {
         "switching the phone off stops the session"
     );
 
-    let negotiates = w.hub.negotiates().len();
     let changes = session_log::changes(&phone).len();
+    let kept_off = session_log::app_connects_kept_off(&phone);
 
     engine.system_event(SystemEvent::DidWake);
     assert!(
@@ -292,27 +306,25 @@ async fn the_per_phone_switch_stops_and_starts_the_cdeh_session() {
                 && unlock_or_wake_connect_ended(&phone)
         })
         .await,
-        "the wake ran: {:?} {:?}",
+        "the wake's session start is refused for the switch: {:?} {:?}",
         &session_log::changes(&phone)[changes..],
         session_log::connects(&phone)
     );
-
-    assert_eq!(w.hub.negotiates().len(), negotiates, "nothing connects a disabled phone");
+    assert!(session_log::app_connects_kept_off(&phone) > kept_off, "the wake's App connect started nothing");
     assert_eq!(engine.sessions.phase(&phone), SessionPhase::Stopped);
 
     engine.switches.set_enabled(&phone, true).expect("switch on");
-
-    let traces = || {
-        w.hub.negotiates()[negotiates..]
-            .iter()
-            .map(|n| n.header("tracestate").unwrap_or_default().to_string())
-            .collect::<Vec<_>>()
-    };
     assert!(
-        eventually(Duration::from_secs(20), || traces().iter().any(|t| t.contains("ypTriggerId=CDEH.DeviceEnabled")))
-            .await,
+        eventually(Duration::from_secs(20), || {
+            session_log::changes(&phone)[changes..].contains(&"starting CDEH.DeviceEnabled".to_string())
+        })
+        .await,
         "switching it on starts the session with its trigger: {:?}",
-        traces()
+        &session_log::changes(&phone)[changes..]
+    );
+    assert!(
+        eventually(Duration::from_secs(20), || engine.sessions.phase(&phone) != SessionPhase::Stopped).await,
+        "the start runs"
     );
 }
 

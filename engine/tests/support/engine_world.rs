@@ -1,11 +1,15 @@
 //! An engine-level world: a fake DCG server (`support/auth_world`), a fake relay hub
 //! (`support/fake_hub`) and a scripted phone (`support/scripted_phone`) that answers
-//! `/SessionValidation` and `/connect/v1` (with [`World::connect_reply`]) and records every message it
-//! receives together with the hub trace context it arrived with. `tests/main.rs` declares it as
+//! `/SessionValidation` and `/connect/v1` (with [`World::connect_reply`]), records every message it
+//! receives together with the hub trace context it arrived with, and tracks which of its own messages
+//! the PC has acknowledged, so a test can stop the phone and wait until nothing from it is on the way
+//! ([`World::quiesce`]). `tests/main.rs` declares it as
 //! `crate::support::engine_world`, next to the `crate::support::auth_world`, `crate::support::fake_hub` and `crate::support::scripted_phone` it
 //! uses.
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +22,7 @@ use phonelink_engine::features::shared::notifier::testing::RecordingNotifier;
 use phonelink_engine::features::{FeatureEdges, StoreLocation};
 use phonelink_engine::proto::platform_sdk::v1 as psdk;
 use phonelink_engine::tap::MemoryTap;
-use phonelink_engine::types::{DcgClient, Environment, MessageType, TransportMessage, header};
+use phonelink_engine::types::{DcgClient, Environment, HeaderMap, MessageType, TransportMessage, header};
 use prost::Message;
 
 use crate::support::auth_world::harness::{Harness, eventually};
@@ -46,8 +50,22 @@ pub struct World {
     /// What the phone answers to `/connect/v1`.
     pub connect_reply: Arc<Mutex<ValueSet>>,
     pub received: Arc<Mutex<Vec<Received>>>,
+    /// The sequence numbers of the phone's messages the PC has not acknowledged yet.
+    unacked: Arc<Mutex<BTreeSet<i32>>>,
+    /// Set by [`World::quiesce`]: the phone neither acknowledges nor answers what the PC sends.
+    silent: Arc<AtomicBool>,
     scripted: Arc<Mutex<ScriptedPhone>>,
     session: Mutex<Option<Arc<HubSession>>>,
+}
+
+/// A Platform response to a request the PC never sent: the PC acknowledges it and drops it.
+fn unmatched_response() -> TransportMessage {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ROUTE, header::RESPONSE_ROUTE);
+    headers.insert(header::ORIGINAL_REQUEST_ID, "no-such-request");
+    headers.insert(header::REJECTION_VERSION, "1");
+    headers.insert(header::MS_CONTENT_TYPE, header::CONTENT_TYPE_BINARY);
+    TransportMessage::new(MessageType::Platform, headers, Vec::new())
 }
 
 /// The default connect reply: success, the PC's contract version, every YPP capability.
@@ -79,6 +97,8 @@ impl World {
             phone_id,
             connect_reply: Arc::new(Mutex::new(default_connect_reply())),
             received: Arc::new(Mutex::new(Vec::new())),
+            unacked: Arc::new(Mutex::new(BTreeSet::new())),
+            silent: Arc::new(AtomicBool::new(false)),
             scripted,
             session: Mutex::new(None),
         };
@@ -90,6 +110,8 @@ impl World {
     fn script_phone(&self) {
         let scripted = self.scripted.clone();
         let received = self.received.clone();
+        let unacked = self.unacked.clone();
+        let silent = self.silent.clone();
         let connect_reply = self.connect_reply.clone();
         let pid = self.phone_id.clone();
 
@@ -100,32 +122,40 @@ impl World {
 
             let Some(packet) = inv.packet() else { return };
             let mut phone = scripted.lock().unwrap();
-            if let FromPc::Fragment { ack, message } = phone.on_pc_packet(&packet.to_value()) {
-                session.invoke("OnReceiveMessage", phone.ack_arguments(&ack));
-                let Some(msg) = message else { return };
-
-                let reply = match (msg.message_type, msg.route()) {
-                    (MessageType::Platform, Some("/SessionValidation")) => {
-                        let response = psdk::ProtoPlatformSessionValidationResponse {
-                            platform_capabilities: vec![psdk::ProtoPlatformCapabilities::SessionValidation as i32],
-                            persistent_messaging_channel_version: 0,
-                            nano_transport_preference_version: 0,
-                        };
-                        Some(platform_response(&msg, header::CONTENT_TYPE_BINARY, response.encode_to_vec()))
-                    }
-                    (MessageType::App, Some("/connect/v1")) => {
-                        Some(app_response(&msg, &connect_reply.lock().unwrap().clone()))
-                    }
-                    _ => None,
-                };
-
-                if let Some(reply) = reply {
-                    let (args, _) = phone.message_arguments(&reply);
-                    session.invoke("OnReceiveMessage", args);
+            let (ack, message) = match phone.on_pc_packet(&packet.to_value()) {
+                FromPc::Ack(ack) => {
+                    unacked.lock().unwrap().remove(&ack.sequence_number);
+                    return;
                 }
+                FromPc::Fragment { .. } if silent.load(Ordering::SeqCst) => return,
+                FromPc::Fragment { ack, message } => (ack, message),
+                FromPc::Other(_) => return,
+            };
+            session.invoke("OnReceiveMessage", phone.ack_arguments(&ack));
+            let Some(msg) = message else { return };
 
-                received.lock().unwrap().push(Received { message: msg, trace: inv.trace() });
+            let reply = match (msg.message_type, msg.route()) {
+                (MessageType::Platform, Some("/SessionValidation")) => {
+                    let response = psdk::ProtoPlatformSessionValidationResponse {
+                        platform_capabilities: vec![psdk::ProtoPlatformCapabilities::SessionValidation as i32],
+                        persistent_messaging_channel_version: 0,
+                        nano_transport_preference_version: 0,
+                    };
+                    Some(platform_response(&msg, header::CONTENT_TYPE_BINARY, response.encode_to_vec()))
+                }
+                (MessageType::App, Some("/connect/v1")) => {
+                    Some(app_response(&msg, &connect_reply.lock().unwrap().clone()))
+                }
+                _ => None,
+            };
+
+            if let Some(reply) = reply {
+                let (args, sequence_number) = phone.message_arguments(&reply);
+                unacked.lock().unwrap().insert(sequence_number);
+                session.invoke("OnReceiveMessage", args);
             }
+
+            received.lock().unwrap().push(Received { message: msg, trace: inv.trace() });
         });
     }
 
@@ -186,8 +216,40 @@ impl World {
     /// The phone sends `message` to the PC (after [`World::connect_phone`]).
     pub fn send(&self, message: &TransportMessage) {
         let session = self.session.lock().unwrap().clone().expect("the phone is connected");
-        let (args, _) = self.scripted.lock().unwrap().message_arguments(message);
+        let (args, sequence_number) = self.scripted.lock().unwrap().message_arguments(message);
+        self.unacked.lock().unwrap().insert(sequence_number);
         session.invoke("OnReceiveMessage", args);
+    }
+
+    /// Stops the phone (after [`World::connect_phone`]) and waits until nothing from it is on the way
+    /// to the PC. The phone stops acknowledging and answering what the PC sends, then sends a
+    /// response that matches no request, which the PC acknowledges and drops. The hub delivers the
+    /// phone's messages in order and the PC takes them in order, so once the PC has acknowledged every
+    /// message of the phone, that response last, it has taken in all the phone sent. Until
+    /// [`World::resume`] nothing more comes from the phone: no acknowledgement or answer puts it back
+    /// in the hub's set after the PC removed it.
+    pub async fn quiesce(&self) {
+        let session = self.session.lock().unwrap().clone().expect("the phone is connected");
+        {
+            // Under the phone's lock, which the hook holds while it answers, so no answer follows it.
+            let mut phone = self.scripted.lock().unwrap();
+            self.silent.store(true, Ordering::SeqCst);
+            let (args, sequence_number) = phone.message_arguments(&unmatched_response());
+            self.unacked.lock().unwrap().insert(sequence_number);
+            session.invoke("OnReceiveMessage", args);
+        }
+
+        assert!(
+            eventually(Duration::from_secs(20), || self.unacked.lock().unwrap().is_empty()).await,
+            "the PC acknowledged the phone's messages: {:?} not yet",
+            self.unacked.lock().unwrap()
+        );
+    }
+
+    /// The phone acknowledges and answers again after [`World::quiesce`]; what the PC sent meanwhile
+    /// arrives when the PC sends it again.
+    pub fn resume(&self) {
+        self.silent.store(false, Ordering::SeqCst);
     }
 
     pub fn received(&self) -> Vec<Received> {

@@ -10,8 +10,10 @@ struct PairingModelTests {
     private let api = FakePairingApi()
     private let hub = EngineEventHub()
 
+    private let timers = ManualTimers()
+
     private func model(loadingLimit: Duration = .seconds(35), permissionsLimit: Duration = .seconds(180)) -> PairingModel {
-        PairingModel(api: api, hub: hub, loadingLimit: loadingLimit, permissionsLimit: permissionsLimit)
+        PairingModel(api: api, hub: hub, loadingLimit: loadingLimit, permissionsLimit: permissionsLimit, timers: timers)
     }
 
     private func post(_ session: UInt64, _ step: PairingStep) {
@@ -118,10 +120,13 @@ struct PairingModelTests {
         #expect(model.page == .failed(.couldNotStart(UserText.describe(FeatureApiError.NotStarted))))
     }
 
-    @Test func aCodeThatDoesNotComeInTimeFailsAndCancelsTheSession() async {
-        let model = model(loadingLimit: .milliseconds(50))
+    @Test func aCodeThatDoesNotComeInTimeFailsAndCancelsTheSession() {
+        let model = model(loadingLimit: .seconds(35))
         model.start()
-        try? await Task.sleep(for: .milliseconds(300))
+        timers.advance(by: .seconds(35) - .milliseconds(1))
+        #expect(model.page == .loading(.qrCode))
+        #expect(api.calls.withLock { $0.cancels } == 0)
+        timers.advance(by: .milliseconds(1))
         #expect(model.page == .failed(.loadingTookTooLong))
         #expect(api.calls.withLock { $0.cancels } == 1)
 
@@ -129,11 +134,13 @@ struct PairingModelTests {
         #expect(model.page == .failed(.loadingTookTooLong))
     }
 
-    @Test func aLongWaitForPermissionsShowsTheErrorPage() async {
-        let model = model(permissionsLimit: .milliseconds(50))
+    @Test func aLongWaitForPermissionsShowsTheErrorPage() {
+        let model = model(permissionsLimit: .seconds(180))
         model.start()
         post(1, .waitingForPermissions)
-        try? await Task.sleep(for: .milliseconds(300))
+        timers.advance(by: .seconds(180) - .milliseconds(1))
+        #expect(model.page == .waitingForPermissions)
+        timers.advance(by: .milliseconds(1))
         #expect(model.page == .failed(.permissionsTookTooLong))
         #expect(api.calls.withLock { $0.cancels } == 0)
     }

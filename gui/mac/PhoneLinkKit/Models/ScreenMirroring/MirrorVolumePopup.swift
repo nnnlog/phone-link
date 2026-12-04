@@ -41,14 +41,17 @@ public final class MirrorVolumePopup {
     @ObservationIgnored private var lastCommitted: Int32
     @ObservationIgnored private var changed = false
     @ObservationIgnored private var scrolling = false
-    @ObservationIgnored private var scrollEnd: Task<Void, Never>?
+    @ObservationIgnored private var scrollEnd: (any PendingTimer)?
     @ObservationIgnored private let send: (State) -> Void
+    @ObservationIgnored private let timers: any Timers
 
     /// A popup showing `state`; `send` passes a committed volume or a mute change on to the phone.
-    public init(state: State, send: @escaping (State) -> Void) {
+    /// `timers` ends the scrolling's settle.
+    public init(state: State, timers: any Timers = SleepingTimers(), send: @escaping (State) -> Void) {
         self.state = state
         slider = Double(state.volume)
         lastCommitted = state.volume
+        self.timers = timers
         self.send = send
     }
 
@@ -76,9 +79,7 @@ public final class MirrorVolumePopup {
         scrolling = true
         slider = Self.clamped(slider + (up ? Self.scrollStep : -Self.scrollStep))
 
-        scrollEnd = Task { [weak self] in
-            try? await Task.sleep(for: Self.scrollSettle)
-            guard !Task.isCancelled else { return }
+        scrollEnd = timers.after(Self.scrollSettle) { [weak self] in
             self?.commit()
         }
     }

@@ -8,6 +8,7 @@
 use crate::support::auth_world;
 use crate::support::engine_world as world;
 use crate::support::scripted_phone;
+use crate::support::session_log;
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -181,12 +182,27 @@ async fn a_pushed_notification_is_a_typed_change_and_is_listed_pinned_and_dismis
     dismissing.abort();
 }
 
+/// The lock and the wake come once the start's connects have ended and the phone is quiet
+/// ([`World::quiesce`]). A lock cancels an in-flight background connect, but until its task has ended
+/// that connect holds the background slot, so the wake's connect would be dropped. And a phone message
+/// or acknowledgement still on the way after the wake's system reset puts the phone back in the hub's
+/// set, so the removal would be a stale event that neither disconnects nor re-wakes it. The phone
+/// answers again ([`World::resume`]) once the removal was reported.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waking_removes_the_phone_with_system_reset_rewakes_it_and_sends_the_wake_connect() {
+    session_log::install();
     let w = World::new(None).await;
     let engine = Engine::with_config(w.config(), w.h.edges(), World::feature_edges(), w.h.events.clone());
     engine.start().await.expect("start");
     w.connect_phone(|| engine.status().phone_connected).await;
+    let phone = w.phone();
+    let ended = |trigger: &str| session_log::connects_ended(&phone, trigger).is_some_and(|n| n > 0);
+    assert!(
+        eventually(Duration::from_secs(20), || ended("EngineStart") && ended("PlatformConnected")).await,
+        "the start's connects ended: {:?}",
+        session_log::connects(&phone)
+    );
+    w.quiesce().await;
     let wakes = w.h.dcg.count("Wake");
     w.h.events.take();
 
@@ -200,6 +216,7 @@ async fn waking_removes_the_phone_with_system_reset_rewakes_it_and_sends_the_wak
         .await,
         "the partner was removed with SystemReset"
     );
+    w.resume();
 
     assert!(eventually(Duration::from_secs(30), || w.h.dcg.count("Wake") > wakes).await, "the phone was woken again");
     w.connect_phone(|| engine.status().phone_connected).await;

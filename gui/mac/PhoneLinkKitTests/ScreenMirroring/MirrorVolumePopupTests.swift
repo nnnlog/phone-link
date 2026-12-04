@@ -4,8 +4,13 @@ import Testing
 @MainActor
 struct MirrorVolumePopupTests {
     /// A popup at 50, unmuted, whose sends are recorded in `sent`.
-    private func popup(_ sent: SentVolumes, volume: Int32 = 50, muted: Bool = false) -> MirrorVolumePopup {
-        MirrorVolumePopup(state: MirrorVolumePopup.State(volume: volume, muted: muted)) { sent.states.append($0) }
+    private func popup(
+        _ sent: SentVolumes,
+        volume: Int32 = 50,
+        muted: Bool = false,
+        timers: ManualTimers = ManualTimers()
+    ) -> MirrorVolumePopup {
+        MirrorVolumePopup(state: MirrorVolumePopup.State(volume: volume, muted: muted), timers: timers) { sent.states.append($0) }
     }
 
     @Test func aMoveIsSentOnlyWhenCommitted() {
@@ -81,17 +86,21 @@ struct MirrorVolumePopupTests {
 
     /// A notch moves the slider by 2; the change goes half a second after the last notch, and
     /// scrolling counts even where the value ends where it was.
-    @Test func scrollingCommitsAfterItSettles() async throws {
+    @Test func scrollingCommitsAfterItSettles() {
         let sent = SentVolumes()
-        let volume = popup(sent)
+        let timers = ManualTimers()
+        let volume = popup(sent, timers: timers)
+        let notchGap = MirrorVolumePopup.scrollSettle - .milliseconds(100)
         volume.scrolled(up: true)
         volume.scrolled(up: true)
+        timers.advance(by: notchGap)
         volume.scrolled(up: false)
         volume.scrolled(up: true)
         #expect(volume.slider == 54)
-        #expect(sent.states.isEmpty)
 
-        try await Task.sleep(for: MirrorVolumePopup.scrollSettle + .milliseconds(300))
+        timers.advance(by: notchGap)
+        #expect(sent.states.isEmpty, "counted from the last notch")
+        timers.advance(by: .milliseconds(100))
         #expect(sent.states == [.init(volume: 54, muted: false)])
 
         volume.receive(.init(volume: 100, muted: false))
@@ -107,14 +116,16 @@ struct MirrorVolumePopupTests {
     }
 
     /// A commit before the scrolling settles sends it at once and only once.
-    @Test func anEarlyCommitEndsTheScrolling() async throws {
+    @Test func anEarlyCommitEndsTheScrolling() {
         let sent = SentVolumes()
-        let volume = popup(sent)
+        let timers = ManualTimers()
+        let volume = popup(sent, timers: timers)
         volume.scrolled(up: false)
         volume.commit()
         #expect(sent.states == [.init(volume: 48, muted: false)])
 
-        try await Task.sleep(for: MirrorVolumePopup.scrollSettle + .milliseconds(300))
+        #expect(timers.waiting == 0, "the settle ended")
+        timers.advance(by: MirrorVolumePopup.scrollSettle)
         #expect(sent.states.count == 1)
     }
 }

@@ -53,10 +53,12 @@ public final class PairingModel {
     private let api: any PairingApiProtocol
     private let loadingLimit: Duration
     private let permissionsLimit: Duration
+    /// Ends the pages' limits.
+    private let timers: any Timers
     @ObservationIgnored private var session: UInt64?
     /// The QR session's last code and manual link.
     @ObservationIgnored private var lastScan: (code: PairingCode, manualLink: String)?
-    @ObservationIgnored private var limitTask: Task<Void, Never>?
+    @ObservationIgnored private var limit: (any PendingTimer)?
 
     private static let log = AppLog(category: "pairing")
 
@@ -64,11 +66,13 @@ public final class PairingModel {
         api: any PairingApiProtocol,
         hub: EngineEventHub,
         loadingLimit: Duration = .seconds(35),
-        permissionsLimit: Duration = .seconds(180)
+        permissionsLimit: Duration = .seconds(180),
+        timers: any Timers = SleepingTimers()
     ) {
         self.api = api
         self.loadingLimit = loadingLimit
         self.permissionsLimit = permissionsLimit
+        self.timers = timers
 
         hub.onEvent { [weak self] event in
             if case let .pairing(update) = event {
@@ -124,7 +128,7 @@ public final class PairingModel {
 
     /// Ends the session (the user left pairing).
     public func cancel() {
-        limitTask?.cancel()
+        limit?.cancel()
         api.cancel()
         session = nil
         page = .idle
@@ -174,23 +178,22 @@ public final class PairingModel {
     /// Shows `page` and starts the limit that page has, if any.
     private func show(_ newPage: Page) {
         page = newPage
-        limitTask?.cancel()
-        limitTask = nil
+        limit?.cancel()
+        limit = nil
 
-        let (limit, failure): (Duration, Failure)
+        let (length, failure): (Duration, Failure)
         switch newPage {
         case .loading:
-            (limit, failure) = (loadingLimit, .loadingTookTooLong)
+            (length, failure) = (loadingLimit, .loadingTookTooLong)
         case .waitingForPermissions:
-            (limit, failure) = (permissionsLimit, .permissionsTookTooLong)
+            (length, failure) = (permissionsLimit, .permissionsTookTooLong)
         default:
             return
         }
 
         let shown = newPage
-        limitTask = Task { [weak self] in
-            try? await Task.sleep(for: limit)
-            guard !Task.isCancelled, let self, self.page == shown else { return }
+        limit = timers.after(length) { [weak self] in
+            guard let self, self.page == shown else { return }
             if failure == .loadingTookTooLong {
                 Self.log.error("pairing code not received in time; the session is cancelled")
                 self.api.cancel()

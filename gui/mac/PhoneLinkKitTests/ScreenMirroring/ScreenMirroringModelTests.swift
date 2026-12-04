@@ -11,7 +11,8 @@ struct ScreenMirroringModelTests {
             api: api,
             hub: hub,
             appName: { $0 == "com.app" ? "App" : nil },
-            phoneName: { "Pixel" }
+            phoneName: { "Pixel" },
+            timers: ManualTimers()
         )
 
         model.presentWindow = { windows.calls.append("open \($0)") }
@@ -283,8 +284,8 @@ struct ScreenMirroringModelTests {
 
 @MainActor
 struct MirrorWindowStateTests {
-    private func model(_ api: FakeScreenMirroring) -> ScreenMirroringModel {
-        let model = ScreenMirroringModel(api: api, hub: EngineEventHub(), appName: { _ in nil }, phoneName: { "Pixel" })
+    private func model(_ api: FakeScreenMirroring, timers: ManualTimers = ManualTimers()) -> ScreenMirroringModel {
+        let model = ScreenMirroringModel(api: api, hub: EngineEventHub(), appName: { _ in nil }, phoneName: { "Pixel" }, timers: timers)
         model.reload()
         return model
     }
@@ -315,7 +316,7 @@ struct MirrorWindowStateTests {
 
     /// The title bar's audio button is the engine's, whatever the Mac's audio-streaming setting;
     /// *Enable audio* asks the phone again.
-    @Test func theAudioButtonIsTheEngines() async throws {
+    @Test func theAudioButtonIsTheEngines() async {
         let api = FakeScreenMirroring()
         api.settings.audioStreaming = false
         let model = model(api)
@@ -328,8 +329,7 @@ struct MirrorWindowStateTests {
         view.audioButton = .enableAudio
         #expect(model.audioButton(view) == .enableAudio)
 
-        model.enableAudio("s")
-        try await Task.sleep(for: .milliseconds(200))
+        await model.enableAudio("s").value
         #expect(api.calls == ["enable audio s"])
     }
 
@@ -354,10 +354,11 @@ struct MirrorWindowStateTests {
     /// An app that stops letting its audio be captured is told in its open window for a moment;
     /// allowing it again hides that, the window losing the focus does not. Told before the window was
     /// first active, the moment starts again when it first is.
-    @Test func aRefusedCaptureIsShownForAMoment() async throws {
+    @Test func aRefusedCaptureIsShownForAMoment() {
         let api = FakeScreenMirroring()
         let hub = EngineEventHub()
-        let model = ScreenMirroringModel(api: api, hub: hub, appName: { _ in nil }, phoneName: { "Pixel" })
+        let timers = ManualTimers()
+        let model = ScreenMirroringModel(api: api, hub: hub, appName: { _ in nil }, phoneName: { "Pixel" }, timers: timers)
         api.sessionList = [mirrorSession("s", package: "com.app", state: .connected, videoReady: true)]
         hub.postStarted()
         #expect(!model.showsCaptureNotice("s"))
@@ -378,19 +379,19 @@ struct MirrorWindowStateTests {
         #expect(model.showsCaptureNotice("s"), "the window losing the focus keeps it")
 
         // First active 2 s in: the notice shows 3 s from then.
-        try await Task.sleep(for: .seconds(2))
+        timers.advance(by: .seconds(2))
         model.windowActivated("s")
-        try await Task.sleep(for: .seconds(2))
+        timers.advance(by: ScreenMirroringModel.captureNoticeLength - .milliseconds(1))
         #expect(model.showsCaptureNotice("s"), "started again at the first activation")
-        try await Task.sleep(for: .milliseconds(1300))
+        timers.advance(by: .milliseconds(1))
         #expect(!model.showsCaptureNotice("s"), "after a moment")
 
         // Later activations do not start it again.
         capture(true)
         capture(false)
-        try await Task.sleep(for: .seconds(2))
+        timers.advance(by: .seconds(2))
         model.windowActivated("s")
-        try await Task.sleep(for: .milliseconds(1300))
+        timers.advance(by: ScreenMirroringModel.captureNoticeLength - .seconds(2))
         #expect(!model.showsCaptureNotice("s"))
 
         // A window first read already refused tells it too: it started allowed.
@@ -452,15 +453,17 @@ struct MirrorWindowStateTests {
     }
 
     /// Back in the first moments of a connection waits, and several presses then make one.
-    @Test func backWaitsForTheConnectionToSettle() async throws {
+    @Test func backWaitsForTheConnectionToSettle() {
         let api = FakeScreenMirroring()
         api.sessionList = [mirrorSession("s", state: .connected, videoReady: true)]
-        let model = model(api)
+        let timers = ManualTimers()
+        let model = model(api, timers: timers)
 
         model.back("s")
         model.back("s")
+        timers.advance(by: ScreenMirroringModel.backSettling - .milliseconds(1))
         #expect(api.calls.filter { $0 == "nav back" }.isEmpty)
-        try await Task.sleep(for: ScreenMirroringModel.backSettling + .milliseconds(300))
+        timers.advance(by: .milliseconds(1))
         #expect(api.calls.filter { $0 == "nav back" }.count == 1)
 
         model.back("s")
@@ -469,26 +472,28 @@ struct MirrorWindowStateTests {
 
     /// A state change before the window settles loses the waiting press; protected content reached
     /// before then keeps its presses waiting, and once settled Back there goes out at once.
-    @Test func backBeforeTheWindowSettlesIsLostOnAStateChange() async throws {
+    @Test func backBeforeTheWindowSettlesIsLostOnAStateChange() {
         let api = FakeScreenMirroring()
         let hub = EngineEventHub()
+        let timers = ManualTimers()
         api.sessionList = [mirrorSession("s", state: .connected, videoReady: true)]
-        let model = ScreenMirroringModel(api: api, hub: hub, appName: { _ in nil }, phoneName: { "Pixel" })
+        let model = ScreenMirroringModel(api: api, hub: hub, appName: { _ in nil }, phoneName: { "Pixel" }, timers: timers)
         model.reload()
 
         model.back("s")
         api.sessionList = [mirrorSession("s", state: .secureContent, videoReady: true)]
         hub.post(.screenMirroring(change: .sessionChanged(sessionId: "s")))
         model.back("s")
-        try await Task.sleep(for: ScreenMirroringModel.backSettling + .milliseconds(300))
+        timers.advance(by: ScreenMirroringModel.backSettling)
         #expect(api.calls.filter { $0 == "nav back" }.isEmpty)
 
         let settled = FakeScreenMirroring()
         let settledHub = EngineEventHub()
+        let settledTimers = ManualTimers()
         settled.sessionList = [mirrorSession("t", state: .connected, videoReady: true)]
-        let other = ScreenMirroringModel(api: settled, hub: settledHub, appName: { _ in nil }, phoneName: { "Pixel" })
+        let other = ScreenMirroringModel(api: settled, hub: settledHub, appName: { _ in nil }, phoneName: { "Pixel" }, timers: settledTimers)
         other.reload()
-        try await Task.sleep(for: ScreenMirroringModel.backSettling + .milliseconds(300))
+        settledTimers.advance(by: ScreenMirroringModel.backSettling)
 
         settled.sessionList = [mirrorSession("t", state: .secureContent, videoReady: true)]
         settledHub.post(.screenMirroring(change: .sessionChanged(sessionId: "t")))
@@ -498,7 +503,7 @@ struct MirrorWindowStateTests {
 
     /// Resume launches the paused app again past the phone's checks; activating the paused window
     /// asks the phone whether it can resume, and shows nothing when it cannot.
-    @Test func resumeLaunchesAgainAndActivationAsks() async throws {
+    @Test func resumeLaunchesAgainAndActivationAsks() async {
         let api = FakeScreenMirroring()
         api.resumable = false
         api.sessionList = [mirrorSession("s", state: .suspended)]
@@ -509,16 +514,14 @@ struct MirrorWindowStateTests {
         model.perform(.resume, in: "s")
         #expect(api.calls == ["continue s"])
 
-        model.windowActivated("s")
-        try await Task.sleep(for: .milliseconds(200))
+        await model.windowActivated("s")?.value
         #expect(api.calls == ["continue s", "resume s"])
         #expect(failures.calls.isEmpty)
 
         api.sessionList = [mirrorSession("s", state: .connected, videoReady: true)]
         model.reload()
-        model.windowActivated("s")
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(api.calls == ["continue s", "resume s"], "only a paused window asks")
+        #expect(model.windowActivated("s") == nil, "only a paused window asks")
+        #expect(api.calls == ["continue s", "resume s"])
     }
 }
 

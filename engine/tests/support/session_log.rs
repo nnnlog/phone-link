@@ -2,8 +2,9 @@
 //! or a connect that starts nothing, a task that stops. Each such step writes its line once it has run.
 //!
 //! Two recorders. [`install`] sets a global `tracing` subscriber for the whole test binary that keeps
-//! the CDEH identity's session changes and the App layer's connects, and a test reads the lines of
-//! its own phone while other tests run beside it ([`changes`], [`connects`]). [`capture_thread`]
+//! the CDEH identity's session changes, the App layer's connects and the per-phone switch's gate on
+//! them, and a test reads the lines of its own phone while other tests run beside it ([`changes`],
+//! [`connects`], [`app_connects_kept_off`]). [`capture_thread`]
 //! keeps every engine line written on the current thread, which on a current-thread runtime is every
 //! line of the test's own engine.
 
@@ -19,8 +20,10 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 
-/// The modules [`install`] keeps: the CDEH identity's session changes, the App layer's connects.
-const TARGETS: [&str; 2] = ["phonelink_engine::engine::cdeh", "phonelink_app::connect"];
+/// The modules [`install`] keeps: the CDEH identity's session changes, the App layer's connects, the
+/// connection the App layer rides.
+const TARGETS: [&str; 3] =
+    ["phonelink_engine::engine::cdeh", "phonelink_app::connect", "phonelink_engine::engine::wiring"];
 
 static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
 
@@ -125,6 +128,20 @@ pub fn connects_ended(phone: &DcgClient, trigger: &str) -> Option<usize> {
     let of = |what: &str| lines.iter().filter(|l| l.strip_prefix(trigger) == Some(what)).count();
     let triggered = of(" triggered");
     (of(" completed") + of(" dropped") + of(" not sent") == triggered).then_some(triggered)
+}
+
+/// How many of the App layer's connects to `phone` started nothing because its per-phone switch is off.
+pub fn app_connects_kept_off(phone: &DcgClient) -> usize {
+    let phone = phone.to_string();
+    LINES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| {
+            line.message == "the phone is disabled: the App layer's connect starts nothing"
+                && line.fields.get("partner") == Some(&phone)
+        })
+        .count()
 }
 
 /// The engine lines written on this thread while it lives.

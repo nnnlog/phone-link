@@ -54,7 +54,7 @@ public final class ScreenMirroringModel {
     /// Sessions whose window stayed connected for `backSettling`: their Back goes out at once.
     @ObservationIgnored private var backSettled: Set<String> = []
     /// The wait of each window that turned connected, until it settles or its state changes.
-    @ObservationIgnored private var settlingWaits: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var settlingWaits: [String: any PendingTimer] = [:]
     /// Sessions with a Back press waiting for their window to settle.
     @ObservationIgnored private var queuedBack: Set<String> = []
     /// How long a window must stay connected before its Back reaches the phone.
@@ -62,7 +62,7 @@ public final class ScreenMirroringModel {
     /// Whether each window's app lets its audio be captured, as last read.
     @ObservationIgnored private var captureAllowed: [String: Bool] = [:]
     /// The end of each window's capture notice.
-    @ObservationIgnored private var captureNoticeEnds: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var captureNoticeEnds: [String: any PendingTimer] = [:]
     /// Windows that have been the active window.
     @ObservationIgnored private var activated: Set<String> = []
     /// The window whose drop of files over the limits is being told to the user.
@@ -75,16 +75,20 @@ public final class ScreenMirroringModel {
     private let appName: @MainActor (String) -> String?
     /// The selected phone's name.
     private let phoneName: @MainActor () -> String?
+    /// Ends the windows' waits: Back's settling and the capture notices.
+    private let timers: any Timers
 
     public init(
         api: any ScreenMirroringApiProtocol,
         hub: EngineEventHub,
         appName: @escaping @MainActor (String) -> String?,
-        phoneName: @escaping @MainActor () -> String?
+        phoneName: @escaping @MainActor () -> String?,
+        timers: any Timers = SleepingTimers()
     ) {
         self.api = api
         self.appName = appName
         self.phoneName = phoneName
+        self.timers = timers
 
         hub.onEvent { [weak self] event in
             self?.handle(event)
@@ -235,14 +239,15 @@ public final class ScreenMirroringModel {
 
     /// The window of `id` became the active window: a paused app opens again when the phone can
     /// resume it, and nothing is shown when it cannot. The first time, a capture notice shown since
-    /// before then starts its time again.
-    public func windowActivated(_ id: String) {
+    /// before then starts its time again. Returns the request to the phone, if one is sent.
+    @discardableResult
+    public func windowActivated(_ id: String) -> Task<Void, Never>? {
         if activated.insert(id).inserted, captureNotices.contains(id) {
             showCaptureNotice(id)
         }
 
-        guard session(id)?.state == .suspended else { return }
-        Task { [api] in
+        guard session(id)?.state == .suspended else { return nil }
+        return Task { [api] in
             do {
                 let resumed = try await api.resume(sessionId: id)
                 log.debug("paused mirroring window activated; resumed \(resumed)")
@@ -331,7 +336,8 @@ public final class ScreenMirroringModel {
 
     /// The title bar's *Enable audio*: the phone is asked again for the window's audio; the window
     /// then shows what the phone answered.
-    public func enableAudio(_ id: String) {
+    @discardableResult
+    public func enableAudio(_ id: String) -> Task<Void, Never> {
         Task { [api] in
             do {
                 try await api.enableAudio(sessionId: id)
@@ -624,9 +630,8 @@ public final class ScreenMirroringModel {
         backSettled.remove(id)
         queuedBack.remove(id)
 
-        settlingWaits[id] = Task { [weak self] in
-            try? await Task.sleep(for: Self.backSettling)
-            guard !Task.isCancelled, let self else { return }
+        settlingWaits[id] = timers.after(Self.backSettling) { [weak self] in
+            guard let self else { return }
             settlingWaits[id] = nil
             backSettled.insert(id)
             if queuedBack.remove(id) != nil {
@@ -659,9 +664,8 @@ public final class ScreenMirroringModel {
     private func showCaptureNotice(_ id: String) {
         captureNotices.insert(id)
         captureNoticeEnds.removeValue(forKey: id)?.cancel()
-        captureNoticeEnds[id] = Task { [weak self] in
-            try? await Task.sleep(for: Self.captureNoticeLength)
-            guard !Task.isCancelled, let self else { return }
+        captureNoticeEnds[id] = timers.after(Self.captureNoticeLength) { [weak self] in
+            guard let self else { return }
             captureNoticeEnds[id] = nil
             captureNotices.remove(id)
         }
