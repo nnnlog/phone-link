@@ -100,8 +100,8 @@ manager updates it.
 
 ```bash
 sudo apt install curl
-sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.gpg -o /usr/share/keyrings/phonelink.gpg
-sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.sources -o /etc/apt/sources.list.d/phonelink.sources
+sudo curl -fsSL https://phonelink.nlog.dev/phonelink.gpg -o /usr/share/keyrings/phonelink.gpg
+sudo curl -fsSL https://phonelink.nlog.dev/phonelink.sources -o /etc/apt/sources.list.d/phonelink.sources
 sudo apt update
 sudo apt install phonelink
 ```
@@ -112,7 +112,7 @@ sudo apt install phonelink
 <summary>Fedora</summary>
 
 ```bash
-sudo curl -fsSL https://nnnlog.github.io/phone-link/phonelink.repo -o /etc/yum.repos.d/phonelink.repo
+sudo curl -fsSL https://phonelink.nlog.dev/phonelink.repo -o /etc/yum.repos.d/phonelink.repo
 sudo dnf install phonelink
 ```
 

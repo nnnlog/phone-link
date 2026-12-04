@@ -120,12 +120,10 @@ jobs:
     needs: assets
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       pages: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.TAG }}
 
       - name: Install the repository tools
         run: sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c rpm
@@ -149,11 +147,27 @@ jobs:
             count=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
               --jq '[.assets[].name | select(endswith(".deb") or endswith(".rpm"))] | length')
             [ "$count" -gt 0 ] || continue
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir packages --pattern '*.deb' --pattern '*.rpm'
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "packages/$tag" --pattern '*.deb' --pattern '*.rpm'
             kept=$((kept + 1))
             [ "$kept" -lt "$KEEP_RELEASES" ] || break
           done
-          ls packages
+          ls -R packages
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          db=$(mktemp -d)
+          gpg --batch --armor --export "$SIGNING_KEY_FINGERPRINT" > "$db/key.asc"
+          rpmdb --dbpath "$db" --initdb
+          rpmkeys --dbpath "$db" --import "$db/key.asc"
+          for rpm in packages/*/*.rpm; do
+            result=$(rpmkeys --dbpath "$db" --checksig "$rpm" || true)
+            case $result in
+              *" signatures OK"*) continue ;;
+            esac
+            rpmsign --define "_gpg_name $SIGNING_KEY_FINGERPRINT" --define "__gpg $(command -v gpg)" --addsign "$rpm"
+            gh release upload "$(basename "$(dirname "$rpm")")" "$rpm" --clobber --repo "$GITHUB_REPOSITORY"
+          done
 
       - id: pages
         uses: actions/configure-pages@v6
@@ -161,6 +175,7 @@ jobs:
       - name: Build the repositories
         env:
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          RELEASES_URL: https://github.com/${{ github.repository }}/releases/download
         run: gui/linux/packaging/repo/make-repos.sh packages site "$SIGNING_KEY_FINGERPRINT"
 
       - uses: actions/upload-pages-artifact@v5
