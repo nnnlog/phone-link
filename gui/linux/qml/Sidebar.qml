@@ -518,6 +518,19 @@ Rectangle {
                             on: sidebar.connected && sidebar.camera !== null && sidebar.camera.inUse === true
                             onClicked: EngineBridge.perform("camera.use", String(!on))
                         }
+
+                        // The phone's clipboard toggle that Settings shows as "Share clipboard", shown while it
+                        // applies. This computer keeps it, so it works while the phone is not connected too.
+                        ControlTile {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            visible: sidebar.settings.clipboardApplies === true
+                            on: sidebar.settings.clipboard === true
+                            iconName: "clipboard"
+                            title: L10n.t("Share Clipboard")
+                            subtitle: on ? L10n.t("On") : L10n.t("Off")
+                            onClicked: EngineBridge.perform("settings.clipboard", String(!on))
+                        }
                     }
                 }
 

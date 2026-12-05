@@ -30,3 +30,12 @@ fn unrecorded_failures_do_not_open() {
     }
     assert!(b.attempt());
 }
+
+#[test]
+fn dropped_context_source_is_an_invalid_handle_for_content() {
+    let dropped = ChannelOpenError::Channel(PlatformChannelError::ContextSourceDropped(AcceptanceReason::Unspecified));
+
+    assert_eq!(open_error(&dropped, false, true), TransferError::InvalidContextHandle);
+    assert!(open_error(&dropped, false, true).retries_content());
+    assert_eq!(open_error(&dropped, false, false), TransferError::FailedPlatformError);
+}

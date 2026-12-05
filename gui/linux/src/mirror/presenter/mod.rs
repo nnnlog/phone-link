@@ -1,8 +1,8 @@
 //! The mirroring presenter: each window's video decoded to the picture it paints, the primary screen's
-//! values the phone is told, and each mirrored app's audio played.
+//! values the phone is told, the Caps Lock state, and each mirrored app's audio played.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use openh264::decoder::Decoder;
@@ -11,7 +11,7 @@ use phonelink_core::sync::MutexExt;
 use phonelink_screen_mirroring::MirrorPresenter;
 use phonelink_screen_mirroring::edge::{AudioStreamFormat, DisplayGeometry};
 
-use super::decode_access_unit;
+use super::{caps_lock_lit, decode_access_unit};
 use crate::audio::{self, Player};
 
 /// A decoded picture of a window's video, in RGBA.
@@ -86,6 +86,8 @@ impl Stream {
 #[derive(Default)]
 pub struct LinuxMirrorPresenter {
     screen: OnceLock<ScreenReader>,
+    /// Caps Lock as the mirrored windows' keyboard has it, for a computer without a Caps Lock light.
+    keyboard_caps_lock: AtomicBool,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
     players: Mutex<HashMap<String, Player>>,
 }
@@ -116,6 +118,11 @@ impl LinuxMirrorPresenter {
     pub fn read_screen_with(&self, reader: ScreenReader) {
         // Later calls give the same reader.
         let _ = self.screen.set(reader);
+    }
+
+    /// The mirrored windows' keyboard has Caps Lock `on`.
+    pub fn set_keyboard_caps_lock(&self, on: bool) {
+        self.keyboard_caps_lock.store(on, Ordering::Relaxed);
     }
 
     /// Has `repaint` called with each new picture of `session_id`, for the window `token` names.
@@ -156,6 +163,11 @@ impl MirrorPresenter for LinuxMirrorPresenter {
 
     fn has_audio_output(&self) -> bool {
         audio::has_output()
+    }
+
+    /// The keyboards' Caps Lock light when the computer has one, else what the windows saw of the key.
+    fn caps_lock(&self) -> bool {
+        caps_lock_lit().unwrap_or_else(|| self.keyboard_caps_lock.load(Ordering::Relaxed))
     }
 
     fn video_frame(&self, session_id: String, data: Vec<u8>, _keyframe: bool) -> bool {

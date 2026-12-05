@@ -1,6 +1,6 @@
 //! The resilience policy of the DCG REST calls against the fake DCG server: retries of transient
-//! attempts, resends of 503/504/429 with `Retry-Attempt`, `Retry-After`, the timeouts, the circuit
-//! breaker and the concurrency limit, per service client.
+//! attempts (503, 504 and 429 among them), `Retry-After`, the timeouts, the circuit breaker and the
+//! concurrency limit, per service client.
 
 use crate::support::auth_world;
 use crate::support::common::retry_until;
@@ -43,9 +43,15 @@ async fn account_cert(rest: &DcgRest) -> Result<Option<String>, RestError> {
     rest.account_cert(Environment::Prod, "msa", &trace()).await
 }
 
-/// The `Retry-Attempt` header of every `op` request so far.
-fn retry_attempts(h: &Harness, op: &str) -> Vec<Option<String>> {
-    h.dcg.of(op).iter().map(|r| r.header("Retry-Attempt").map(str::to_string)).collect()
+/// Whether any `op` request so far carried a `Retry-Attempt` header.
+fn any_retry_attempt(h: &Harness, op: &str) -> bool {
+    h.dcg.of(op).iter().any(|r| r.header("Retry-Attempt").is_some())
+}
+
+/// The attempt of every send of the call's REST tap event.
+fn sent_attempts(h: &Harness) -> Vec<u64> {
+    let sends = h.tap.take().into_iter().find(|e| e.layer == TapLayer::Rest).unwrap().summary["sends"].clone();
+    sends.as_array().unwrap().iter().map(|s| s["attempt"].as_u64().unwrap()).collect()
 }
 
 /// A server that accepts connections and never answers; counts them.
@@ -82,7 +88,7 @@ async fn a_transient_reply_is_retried_with_the_same_request() {
     let sent = h.dcg.of("GetAccountCert");
     assert_eq!(sent.len(), 3);
     assert!(sent.iter().all(|r| r.headers == sent[0].headers && r.line() == sent[0].line()), "identical requests");
-    assert_eq!(retry_attempts(&h, "GetAccountCert"), [None, None, None], "a retry is not a resend");
+    assert!(!any_retry_attempt(&h, "GetAccountCert"), "no Retry-Attempt header");
 
     // The tap shows one event for the call, with its sends.
     let events: Vec<_> = h.tap.take().into_iter().filter(|e| e.layer == TapLayer::Rest).collect();
@@ -97,7 +103,13 @@ async fn a_transient_reply_is_retried_with_the_same_request() {
 async fn a_persistent_transient_reply_is_sent_four_times_and_mapped() {
     let h = Harness::new().await;
     let rest = rest(&h);
-    for (http, expected) in [(500, ServiceRequestStatus::ServiceError), (408, ServiceRequestStatus::ClientError)] {
+    for (http, expected) in [
+        (500, ServiceRequestStatus::ServiceError),
+        (503, ServiceRequestStatus::ServiceError),
+        (504, ServiceRequestStatus::ServiceError),
+        (408, ServiceRequestStatus::ClientError),
+        (429, ServiceRequestStatus::TooManyRequests),
+    ] {
         h.dcg.take_requests();
         h.dcg.script_times("GetAccountCert", 4, http, &error_body(Some(3), "Busy"));
         let e = account_cert(&rest).await.unwrap_err();
@@ -130,7 +142,7 @@ async fn retry_after_replaces_the_back_off() {
 }
 
 #[tokio::test]
-async fn busy_replies_are_resent_inside_the_attempt_with_retry_attempt() {
+async fn busy_replies_are_retried_as_any_transient_reply() {
     let h = Harness::new().await;
     let rest = rest(&h);
 
@@ -138,85 +150,44 @@ async fn busy_replies_are_resent_inside_the_attempt_with_retry_attempt() {
     h.dcg.script("GetAccountCert", 504, "");
     h.dcg.script("GetAccountCert", 429, "");
 
-    assert!(account_cert(&rest).await.unwrap().is_some());
-    assert_eq!(retry_attempts(&h, "GetAccountCert"), [None, Some("1".into()), Some("2".into()), Some("3".into())]);
-    let sends = h.tap.take().into_iter().find(|e| e.layer == TapLayer::Rest).unwrap().summary["sends"].clone();
-    let attempts: Vec<_> = sends.as_array().unwrap().iter().map(|s| s["attempt"].as_u64().unwrap()).collect();
-    assert_eq!(attempts, [0, 0, 0, 0], "all in the first attempt");
-
-    // A resend answered otherwise than 503/504/429 ends the resends with that reply, which the retry
-    // then handles as any reply.
-    h.dcg.take_requests();
-    h.dcg.script("GetAccountCert", 503, "");
-    h.dcg.script("GetAccountCert", 500, "");
-    assert!(account_cert(&rest).await.unwrap().is_some());
-    assert_eq!(retry_attempts(&h, "GetAccountCert"), [None, Some("1".into()), None]);
+    assert!(account_cert(&rest).await.unwrap().is_some(), "the fourth attempt succeeds");
+    assert_eq!(sent_attempts(&h), [0, 1, 2, 3], "one send per attempt");
+    assert!(!any_retry_attempt(&h, "GetAccountCert"), "no Retry-Attempt header");
+    assert_eq!(rest.policy().circuit_state(ServiceClient::DeviceAuthProxy), CircuitState::Closed);
 }
 
 #[tokio::test]
-async fn busy_replies_after_every_resend_end_the_call_at_once() {
+async fn an_invalid_retry_after_leaves_the_back_off() {
     let h = Harness::new().await;
     let rest = rest(&h);
 
-    h.dcg.script_times("GetAccountCert", 4, 429, "");
-    let e = account_cert(&rest).await.unwrap_err();
-    assert_eq!(
-        e,
-        RestError::Policy {
-            call: "GetAccountCert",
-            failure: PolicyFailure::ResendsExhausted { status: 429, sends: 4 }
-        }
-    );
-    assert_eq!(e.status(), None, "no status: an unexpected failure");
-    assert_eq!(h.dcg.count("GetAccountCert"), 4, "not retried");
-    assert_eq!(rest.policy().circuit_state(ServiceClient::DeviceAuthProxy), CircuitState::Closed);
-
-    // A negative Retry-After ends it before any resend.
-    h.dcg.take_requests();
-    h.dcg.script_retry_after("GetAccountCert", 503, "-1");
-    let e = account_cert(&rest).await.unwrap_err();
-    assert!(
-        matches!(&e, RestError::Policy { failure: PolicyFailure::NegativeRetryAfter { value }, .. } if value == "-1"),
-        "{e:?}"
-    );
-    assert_eq!(h.dcg.count("GetAccountCert"), 1);
-
-    // Retry-After: 0 resends at once.
-    h.dcg.take_requests();
-    h.dcg.script_retry_after("GetAccountCert", 503, "0");
-    account_cert(&rest).await.unwrap();
-    assert_eq!(retry_attempts(&h, "GetAccountCert"), [None, Some("1".into())]);
+    for value in ["-1", "soon"] {
+        h.dcg.take_requests();
+        h.dcg.script_retry_after("GetAccountCert", 503, value);
+        account_cert(&rest).await.unwrap();
+        assert_eq!(h.dcg.count("GetAccountCert"), 2, "Retry-After {value:?}: retried once");
+    }
 }
 
 #[tokio::test]
-async fn persistent_busy_replies_without_retry_after_end_as_a_timeout() {
+async fn a_retry_after_past_the_total_timeout_ends_the_call_as_a_timeout() {
     let h = Harness::new().await;
-    // Resend waits 100, 200, 400 ms: sends at 0, 100 and 300 ms of each attempt, which the 350 ms
-    // attempt timeout then cuts; the 1.2 s total timeout cuts the call during the fourth attempt.
     let policy = DcgRestConfig {
-        resend_delay: Duration::from_millis(100),
-        attempt_timeout: Some(Duration::from_millis(350)),
-        total_timeout: Duration::from_millis(1200),
-        retry_base_delay: Duration::from_millis(1),
+        total_timeout: Duration::from_millis(300),
+        attempt_timeout: Some(Duration::from_millis(200)),
         ..fast_policy()
     };
-
     let rest = rest_with(&h, None, policy);
-    h.dcg.script_times("GetAccountCert", 50, 503, "");
+
+    h.dcg.script_retry_after("GetAccountCert", 429, "1");
     let started = Instant::now();
     let e = account_cert(&rest).await.unwrap_err();
     let took = started.elapsed();
 
     assert!(matches!(e, RestError::Transport { cause: TransportCause::TimedOut, .. }), "{e:?}");
     assert_eq!(e.status(), Some(ServiceRequestStatus::Cancelled));
-    assert!(took >= Duration::from_millis(1200) && took < Duration::from_millis(2200), "{took:?}");
-
-    let sent = retry_attempts(&h, "GetAccountCert");
-    assert_eq!(&sent[..3], [None, Some("1".to_string()), Some("2".to_string())], "{sent:?}");
-    assert!(!sent.contains(&Some("3".to_string())), "the third resend never goes out: {sent:?}");
-    assert!(sent.len() >= 9, "three attempts of three sends at least: {sent:?}");
-    let attempts = sent.iter().filter(|s| s.is_none()).count();
-    assert!((3..=4).contains(&attempts), "at most four attempts: {sent:?}");
+    assert!(took < Duration::from_secs(1), "ended by the total timeout, not after the wait: {took:?}");
+    assert_eq!(h.dcg.count("GetAccountCert"), 1, "the retry never goes out");
 }
 
 #[tokio::test]
@@ -324,5 +295,6 @@ async fn provisioning_goes_through_a_transient_failure() {
     h.dcg.script("GenerateNonce", 503, "");
     let (_service, _) = h.provisioned().await;
     assert_eq!(h.dcg.count("EnrollDevice"), 2);
-    assert_eq!(retry_attempts(&h, "GenerateNonce")[..2], [None, Some("1".to_string())]);
+    assert!(h.dcg.count("GenerateNonce") >= 2, "the busy nonce request was retried");
+    assert!(!any_retry_attempt(&h, "GenerateNonce"), "no Retry-Attempt header");
 }

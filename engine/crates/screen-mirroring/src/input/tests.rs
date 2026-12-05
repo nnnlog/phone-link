@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use super::testing::RecordingSink;
 use super::*;
 use phonelink_core::sync::MutexExt;
@@ -6,10 +8,21 @@ const A: u16 = 0x00;
 const LEFT_OPTION: u16 = 0x3A;
 const CAPS: u16 = 0x39;
 
-/// A pipe on an open channel, unfocused, with a 1080 × 2400 phone.
+/// Reads the Mac's Caps Lock from `mac_caps`, as a test sets it.
+fn reader(mac_caps: &Arc<AtomicBool>) -> CapsLockReader {
+    let mac_caps = mac_caps.clone();
+    Arc::new(move || mac_caps.load(Ordering::SeqCst))
+}
+
+/// A pipe on an open channel, unfocused, with a 1080 × 2400 phone and the Mac's Caps Lock off.
 fn pipe() -> (InputPipe, Arc<RecordingSink>) {
+    pipe_reading(&Arc::default())
+}
+
+/// [`pipe`], reading the Mac's Caps Lock from `mac_caps`.
+fn pipe_reading(mac_caps: &Arc<AtomicBool>) -> (InputPipe, Arc<RecordingSink>) {
     let sink = Arc::new(RecordingSink::default());
-    let mut p = InputPipe::new();
+    let mut p = InputPipe::new(reader(mac_caps));
     p.set_sink(Some(sink.clone()));
     p.set_device_resolution(Some((1080, 2400)));
     p.focus(false, false);
@@ -34,7 +47,7 @@ fn key_counter(sink: &RecordingSink, u: u8) -> u8 {
 #[tokio::test(start_paused = true)]
 async fn an_opened_channel_takes_the_input() {
     let sink = Arc::new(RecordingSink::default());
-    let mut p = InputPipe::new();
+    let mut p = InputPipe::new(reader(&Arc::default()));
     p.set_device_resolution(Some((1080, 2400)));
     assert!(!p.focused());
 
@@ -388,47 +401,153 @@ async fn a_key_after_option_was_released_releases_the_held_keys() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn caps_lock_is_brought_to_the_macs_on_the_first_key_after_a_focus_change() {
-    let (mut p, sink) = pipe();
-    // The phone starts with Caps Lock off; the computer has it on.
+async fn caps_lock_is_brought_to_the_macs_when_the_focus_is_gained() {
+    let mac_caps = Arc::new(AtomicBool::new(false));
+    let (mut p, sink) = pipe_reading(&mac_caps);
+    // The phone starts with Caps Lock off; the focus change says the computer has it on.
     p.focus(true, true);
-    assert_eq!(key_counter(&sink, 0x39), 0, "nothing until a key is pressed");
+    assert_eq!(key_changes(&sink, &InputState::default()), [0x39, 0x39], "a Caps Lock tap at once");
+
+    // A loss only releases: turned off elsewhere, the phone keeps it on until the focus comes back.
+    p.focus(false, false);
+    assert_eq!(key_counter(&sink, 0x39), 2);
+    p.focus(true, false);
+    assert_eq!(key_counter(&sink, 0x39), 4, "brought back off");
+
+    // Unchanged across the loss: no tap.
+    p.focus(false, false);
+    p.focus(true, false);
+    assert_eq!(key_counter(&sink, 0x39), 4);
+
+    // A press takes the focus with the state read as it does, whatever the loss said.
+    p.focus(false, false);
+    mac_caps.store(true, Ordering::SeqCst);
+    p.mouse_button(MouseButton::Left, true, 0.5, 0.5);
+    assert_eq!(key_counter(&sink, 0x39), 6);
+
+    // Taking input anew goes by the state it is given; a navigation button reads it.
+    p.take_input(true, false);
+    assert_eq!(key_counter(&sink, 0x39), 8);
+    p.nav_button(NavButton::Home);
+    assert_eq!(key_counter(&sink, 0x39), 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_macs_caps_lock_is_read_only_for_a_focus_gain_that_does_not_say_it() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let mut p = InputPipe::new(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        false
+    }));
+    p.set_device_resolution(Some((1080, 2400)));
+
+    p.mouse_wheel(0.5, 0.5, 0, 120);
+    p.focus(false, false);
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing is read while the channel is closed");
+
+    p.set_sink(Some(Arc::new(RecordingSink::default())));
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "the channel opening reads it");
+
+    p.focus(false, false);
+    p.focus(true, false);
+    p.take_input(true, false);
+    p.key(A, KeyAction::Down, 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "focus changes and keys say it");
+
+    for gain in 0..6 {
+        p.focus(false, false);
+        match gain {
+            0 => p.mouse_button(MouseButton::Left, true, 0.5, 0.5),
+            1 => p.mouse_wheel(0.5, 0.5, 0, 120),
+            2 => p.touch(1, TouchPhase::Down, 0.5, 0.5, 0.5, 0.0, 4.0, 4.0),
+            3 => p.pen(0.5, 0.5, 0.5, 0.0, true, true),
+            4 => p.take_focus(),
+            _ => p.nav_button(NavButton::Back),
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 2 + gain, "gain {gain} reads it");
+        p.mouse_button(MouseButton::Left, false, 0.5, 0.5);
+        p.touch(1, TouchPhase::Up, 0.5, 0.5, 0.5, 0.0, 4.0, 4.0);
+        p.pen(0.5, 0.5, 0.0, 0.0, false, false);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_opened_channel_starts_with_caps_lock_off_and_brings_it_to_the_macs() {
+    let mac_caps = Arc::new(AtomicBool::new(true));
+    let sink = Arc::new(RecordingSink::default());
+    let mut p = InputPipe::new(reader(&mac_caps));
+    p.focus(true, true);
+
+    p.set_sink(Some(sink.clone()));
+    assert_eq!(key_changes(&sink, &InputState::default()), [0x39, 0x39], "focused as it opens: a tap");
+
+    // A channel opened again starts off once more, while the window keeps the focus.
+    let again = Arc::new(RecordingSink::default());
+    p.set_sink(None);
+    p.set_sink(Some(again.clone()));
+    assert_eq!(key_changes(&again, &InputState::default()), [0x39, 0x39]);
+
+    let off = Arc::new(RecordingSink::default());
+    p.set_sink(None);
+    p.focus(false, false);
+    mac_caps.store(false, Ordering::SeqCst);
+    p.set_sink(Some(off.clone()));
+    assert!(p.focused(), "the opened channel takes the focus");
+    assert!(key_changes(&off, &InputState::default()).is_empty(), "both off: no tap");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_key_press_brings_caps_lock_to_the_macs_first() {
+    const C: u16 = 0x08;
+    const CLEAR: u16 = 0x47;
+    let (mut p, sink) = pipe();
+    p.focus(true, false);
 
     p.key(A, KeyAction::Down, FLAG_CAPS_LOCK);
-    assert_eq!(key_counter(&sink, 0x39), 2, "a Caps Lock tap before the key");
-    assert_eq!(key_counter(&sink, 0x04), 1);
+    assert_eq!(key_changes(&sink, &InputState::default()), [0x39, 0x39, 0x04], "the tap before the key");
 
-    p.key(A, KeyAction::Up, FLAG_CAPS_LOCK);
-    p.key(0x01, KeyAction::Down, FLAG_CAPS_LOCK);
-    assert_eq!(key_counter(&sink, 0x39), 2, "only the first key re-syncs");
+    p.key(A, KeyAction::Repeat, 0);
+    assert_eq!(key_counter(&sink, 0x39), 4, "an auto-repeat re-syncs too");
+    p.key(A, KeyAction::Repeat, 0);
+    p.key(A, KeyAction::Up, 0);
+    assert_eq!(key_counter(&sink, 0x39), 4, "only when the states differ");
 
-    // Toggled while focused: sent as it happens, without repeats.
+    sink.frames.lock_or_panic().clear();
+    let before = sink.state.lock_or_panic().clone();
+    p.key(C, KeyAction::Down, FLAG_COMMAND | FLAG_CAPS_LOCK);
+    assert_eq!(key_changes(&sink, &before), [0x39, 0x39, 0xE0, 0x06, 0x06, 0xE0], "and before a chord");
+
+    // Num Lock is sent as pressed, but for its repeats, and never re-synced or re-syncing.
+    sink.frames.lock_or_panic().clear();
+    let before = sink.state.lock_or_panic().clone();
+    p.key(CLEAR, KeyAction::Down, 0);
+    p.key(CLEAR, KeyAction::Repeat, 0);
+    p.key(CLEAR, KeyAction::Up, 0);
+    assert_eq!(key_changes(&sink, &before), [0x53, 0x53]);
+    assert_eq!(key_counter(&sink, 0x39), 6, "Caps Lock stays on the phone though the Mac has it off");
+}
+
+#[tokio::test(start_paused = true)]
+async fn caps_lock_toggled_while_focused_is_sent_without_its_repeats() {
+    let (mut p, sink) = pipe();
+    p.focus(true, false);
+
+    p.key(CAPS, KeyAction::Down, FLAG_CAPS_LOCK);
+    p.key(CAPS, KeyAction::Repeat, FLAG_CAPS_LOCK);
+    p.key(CAPS, KeyAction::Up, FLAG_CAPS_LOCK);
+    assert_eq!(key_counter(&sink, 0x39), 2, "a press and its release; the repeat is not sent");
     p.key(CAPS, KeyAction::Down, 0);
-    p.key(CAPS, KeyAction::Repeat, 0);
     p.key(CAPS, KeyAction::Up, 0);
     assert_eq!(key_counter(&sink, 0x39), 4);
 
-    // Focus lost with it off; turned on and off again elsewhere: no tap.
-    p.focus(false, false);
-    p.focus(true, false);
-    p.key(A, KeyAction::Down, 0);
-    assert_eq!(key_counter(&sink, 0x39), 4, "unchanged: no tap");
-
-    // Turned on elsewhere, then the first key after the focus gain is Caps Lock turning it off again.
+    // Turned on elsewhere: the focus gain turns the phone's on, so turning it off again is sent.
     p.focus(false, false);
     p.focus(true, true);
+    assert_eq!(key_counter(&sink, 0x39), 6);
     p.key(CAPS, KeyAction::Down, 0);
     p.key(CAPS, KeyAction::Up, 0);
-    assert_eq!(key_counter(&sink, 0x39), 4, "a toggle back to the phone's state is not sent");
-
-    p.key(CAPS, KeyAction::Down, FLAG_CAPS_LOCK);
-    p.key(CAPS, KeyAction::Up, FLAG_CAPS_LOCK);
-    assert_eq!(key_counter(&sink, 0x39), 6, "the next toggle is");
-
-    // Lost with it on, turned off elsewhere: the first key after the loss re-syncs.
-    p.focus(false, true);
-    p.key(A, KeyAction::Down, 0);
-    assert_eq!(key_counter(&sink, 0x39), 8, "a focus loss arms the re-sync too");
+    assert_eq!(key_counter(&sink, 0x39), 8);
 }
 
 #[tokio::test(start_paused = true)]

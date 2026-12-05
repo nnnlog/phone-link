@@ -265,8 +265,6 @@ impl DcgRest {
             }
             PolicyError::BrokenCircuit { retry_after } => PolicyFailure::BrokenCircuit { retry_after },
             PolicyError::ConcurrencyLimit { limit } => PolicyFailure::ConcurrencyLimit { limit },
-            PolicyError::ResendsExhausted { status, sends } => PolicyFailure::ResendsExhausted { status, sends },
-            PolicyError::NegativeRetryAfter { value } => PolicyFailure::NegativeRetryAfter { value },
         };
 
         tracing::debug!(call, %failure, "ended by the resilience policy");
@@ -314,13 +312,10 @@ impl DcgRest {
             headers.push(("Content-Length", "0".to_string()));
         }
 
-        let request = |resend: Option<u32>| {
+        let request = || {
             let mut req = self.http.request(method.clone(), &url);
             for (k, v) in &headers {
                 req = req.header(*k, v);
-            }
-            if let Some(n) = resend {
-                req = req.header(rest_policy::RETRY_ATTEMPT, n.to_string());
             }
             req.body(body.clone().unwrap_or_default()).send()
         };

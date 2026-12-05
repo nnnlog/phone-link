@@ -104,7 +104,7 @@ fn a_new_aspect_stays_between_the_limits() {
     assert_eq!(large, Some(Size::new(1171.0, 579.0)));
 
     let tiny = reshaped(Size::new(100.0, 200.0), Size::new(400.0, 352.0), 400.0 / 300.0, None, VISIBLE, NON_CLIENT);
-    assert_eq!(tiny, Some(Size::new(240.0, 532.0)), "240 wide for a portrait video");
+    assert_eq!(tiny, Some(Size::new(270.0, 592.0)), "270 wide for a portrait video");
 }
 
 /// The size before the last reshape returns for its aspect when it fits the visible room.
@@ -131,10 +131,10 @@ fn a_window_without_a_video_area_takes_the_fallback_aspect() {
 
 #[test]
 fn the_smallest_window_follows_the_aspect() {
-    assert_eq!(minimum_size(0.45, VISIBLE, NON_CLIENT), Size::new(240.0, 585.0));
-    assert_eq!(minimum_size(1.0, VISIBLE, NON_CLIENT), Size::new(240.0, 292.0), "1 is portrait");
+    assert_eq!(minimum_size(0.45, VISIBLE, NON_CLIENT), Size::new(270.0, 652.0));
+    assert_eq!(minimum_size(1.0, VISIBLE, NON_CLIENT), Size::new(270.0, 322.0), "1 is portrait");
     assert_eq!(minimum_size(2.0, VISIBLE, NON_CLIENT), Size::new(296.0, 200.0));
-    assert_eq!(minimum_size(1.2, VISIBLE, NON_CLIENT), Size::new(240.0, 200.0), "at least 240 wide");
+    assert_eq!(minimum_size(1.2, VISIBLE, NON_CLIENT), Size::new(270.0, 200.0), "at least 270 wide");
     let short = Size::new(1600.0, 400.0);
     assert_eq!(minimum_size(0.3, short, NON_CLIENT).height, 400.0, "at most the visible height");
 }

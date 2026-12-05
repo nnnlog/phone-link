@@ -9,7 +9,7 @@ pub struct ConnectedCameraConfig {
     pub auto_prompt: bool,
     /// Several phones may be cameras at once (default off: one at a time).
     pub multiple_cameras: bool,
-    /// The wait for the phone's context handle (`120` s).
+    /// The wait for the phone's context handle, counted from before the sync request is sent (`30` s).
     pub handle_timeout: Duration,
     /// The pause after each handled client start or stop (`500` ms).
     pub client_signal_pause: Duration,
@@ -24,7 +24,7 @@ impl Default for ConnectedCameraConfig {
         Self {
             auto_prompt: true,
             multiple_cameras: false,
-            handle_timeout: Duration::from_secs(120),
+            handle_timeout: Duration::from_secs(30),
             client_signal_pause: Duration::from_millis(500),
             network_poll: Duration::from_secs(10),
             low_loss_rate: 0.5,

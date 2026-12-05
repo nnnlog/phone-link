@@ -348,22 +348,19 @@ private struct MirrorCaptureNotice: View {
 }
 
 /// The navigation bar under the video: Recent Apps, Home and Back, each 40 points wide, 60 points
-/// apart (less in a window under 240 points wide), centered. Its buttons do not take the keyboard
-/// focus from the video.
+/// apart, centered; the smallest window is wider than the 240 points they take. Its buttons do not
+/// take the keyboard focus from the video.
 private struct MirrorNavigationBar: View {
     let sessionId: String
     @Environment(ScreenMirroringModel.self) private var model
 
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            HStack(spacing: width >= 240 ? 60 : max(0, (width - 120) / 2)) {
-                button("Recent Apps", symbol: "square.on.square", .recents)
-                button("Home Screen", symbol: "circle", .home)
-                button("Back", symbol: "chevron.backward", .back)
-            }
-            .frame(width: width, height: geometry.size.height)
+        HStack(spacing: 60) {
+            button("Recent Apps", symbol: "square.on.square", .recents)
+            button("Home Screen", symbol: "circle", .home)
+            button("Back", symbol: "chevron.backward", .back)
         }
+        .frame(maxWidth: .infinity)
         .frame(height: MirrorWindowSizing.navigationBarHeight)
         .background(.bar)
     }

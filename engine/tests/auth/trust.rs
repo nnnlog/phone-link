@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use auth_world::harness::{Harness, eventually};
 use auth_world::jwt;
 use phonelink_engine::auth::crypto::{self, KeyPair};
+use phonelink_engine::auth::dcg_rest::RestError;
 use phonelink_engine::auth::trust::{CryptoTrustType, TrustPolicy, TrustRelationship, new_relationship};
 use phonelink_engine::auth::{AuthError, FetchMode, PeerEvent};
 use phonelink_engine::edge::Clock;
@@ -162,10 +163,7 @@ async fn unknown_certificate_key_invalidates_the_whole_list() {
     h.dcg.with(|s| s.device_list_override = Some(list));
     let before = service.trust_relationships();
     let err = service.sync_trust(FetchMode::ForceCloud).await.unwrap_err();
-    assert!(
-        matches!(&err, AuthError::Rest(e) if matches!(**e, phonelink_engine::auth::dcg_rest::RestError::InvalidResponse { .. })),
-        "{err:?}"
-    );
+    assert!(matches!(&err, AuthError::Rest(e) if matches!(**e, RestError::InvalidResponse { .. })), "{err:?}");
     assert_eq!(service.trust_relationships(), before, "nothing changed");
 
     // Default mode falls back to the cached peers.
@@ -173,6 +171,93 @@ async fn unknown_certificate_key_invalidates_the_whole_list() {
     let cached = service.sync_trust(FetchMode::Default).await.unwrap();
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].client.id, phone.id);
+}
+
+#[tokio::test]
+async fn a_device_list_reply_without_a_body_is_a_failure() {
+    let h = Harness::new().await;
+    let (service, _, phone, _) = h.with_phone().await;
+
+    for body in ["", "null"] {
+        h.dcg.script("GetDeviceInfoList", 200, body);
+        let err = service.sync_trust(FetchMode::ForceCloud).await.unwrap_err();
+        assert!(
+            matches!(&err, AuthError::Rest(e) if matches!(**e, RestError::InvalidResponse { .. })),
+            "{body:?}: {err:?}"
+        );
+    }
+
+    // Default mode falls back to the cached peers.
+    h.advance(Duration::from_secs(DAY + 1));
+    h.dcg.script("GetDeviceInfoList", 200, "");
+    let cached = service.sync_trust(FetchMode::Default).await.unwrap();
+    assert_eq!(cached.iter().map(|p| p.client.id.as_str()).collect::<Vec<_>>(), [phone.id.as_str()]);
+}
+
+/// The peer ids of the cached device list of the signed-in account.
+fn cached_ids(h: &Harness, service: &phonelink_engine::auth::AuthService) -> Vec<String> {
+    let account = service.local_account().unwrap();
+    let cache = h.store_json("auth/peer-cache");
+    cache[&account.account_id].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// A certificate for `id`'s trust key that expired 35 days ago.
+fn expired_certificate(h: &Harness, id: &str) -> String {
+    let issued = h.clock.now() - Duration::from_secs(400 * DAY);
+    jwt::b64(&KeyPair::generate(&format!("trust_{id}"), issued).unwrap().cert.der)
+}
+
+#[tokio::test]
+async fn a_peer_whose_certificate_changed_to_an_expired_one_is_left_out_and_the_refresh_succeeds() {
+    let h = Harness::new().await;
+    let (service, _, phone, _) = h.with_phone().await;
+    let other = h.phone("Galaxy");
+    h.dcg.add_peer(other.item.clone());
+    assert_eq!(service.sync_trust(FetchMode::ForceCloud).await.unwrap().len(), 2);
+    let mut events = service.subscribe_peer_events();
+
+    let expired = expired_certificate(&h, &phone.id);
+    h.dcg.peer_mut(&phone.id, |p| p.certificates.as_mut().unwrap().self_signed = Some(vec![expired]));
+    h.advance(Duration::from_secs(60));
+    h.dcg.take_requests();
+
+    let peers = service.sync_trust(FetchMode::ForceCloud).await.unwrap();
+    assert_eq!(peers.iter().map(|p| p.client.id.as_str()).collect::<Vec<_>>(), [other.id.as_str()]);
+    assert!(rel(&service.trust_relationships(), &phone.id).is_none(), "its relationship is removed");
+    assert!(!service.is_trusted(&prod(&phone.id)));
+    assert!(matches!(events.try_recv(), Ok(PeerEvent::Removed(c)) if c.id == phone.id));
+
+    // The rest of the refresh ran: the cache without the peer, its timestamp, the account certificate.
+    assert_eq!(cached_ids(&h, &service), std::slice::from_ref(&other.id));
+    assert_eq!(service.account_info().unwrap().last_get_trusted_peer_clients_time, Some(h.clock.now()));
+    assert_eq!(h.dcg.count("GetAccountCert"), 1);
+}
+
+#[tokio::test]
+async fn any_other_peer_relationship_failure_skips_that_peer_and_the_refresh_succeeds() {
+    let h = Harness::new().await;
+    let (service, _, phone, _) = h.with_phone().await;
+    let newcomer = h.phone("Galaxy");
+    h.dcg.add_peer(newcomer.item.clone());
+
+    // A certificate that cannot be read, and one whose relationship cannot be added (expired).
+    let unreadable = "bm90IGEgY2VydA==".to_string();
+    let expired = expired_certificate(&h, &newcomer.id);
+    for (case, certificate) in [("unreadable", unreadable), ("expired", expired)] {
+        h.dcg.peer_mut(&newcomer.id, |p| p.certificates.as_mut().unwrap().self_signed = Some(vec![certificate]));
+        h.advance(Duration::from_secs(DAY + 1));
+        h.dcg.take_requests();
+
+        let peers = service.sync_trust(FetchMode::ForceCloud).await.unwrap();
+        assert_eq!(peers.iter().map(|p| p.client.id.as_str()).collect::<Vec<_>>(), [phone.id.as_str()], "{case}");
+        assert!(rel(&service.trust_relationships(), &newcomer.id).is_none(), "{case}: the peer stays untrusted");
+        assert!(service.is_trusted(&prod(&phone.id)), "{case}: the other peer keeps its relationship");
+
+        // The rest of the refresh ran: the cache still lists the peer, its timestamp, the account certificate.
+        assert!(cached_ids(&h, &service).contains(&newcomer.id), "{case}");
+        assert_eq!(service.account_info().unwrap().last_get_trusted_peer_clients_time, Some(h.clock.now()), "{case}");
+        assert_eq!(h.dcg.count("GetAccountCert"), 1, "{case}");
+    }
 }
 
 #[tokio::test]

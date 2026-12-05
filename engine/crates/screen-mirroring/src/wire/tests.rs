@@ -128,6 +128,8 @@ fn inbound_parsing_defaults_and_unknowns() {
     );
     assert_eq!(parse_disconnecting(br#"{"reason":"Sideways"}"#).unwrap().0, DisconnectingReason::Unknown);
     assert_eq!(parse_disconnecting(br#"{"reason":8}"#).unwrap().0, DisconnectingReason::Heat);
+    assert_eq!(parse_disconnecting(br#"{"reason":15}"#).unwrap().0, DisconnectingReason::ScreenMirrorServiceStop);
+    assert_eq!(parse_disconnecting(br#"{"reason":"16"}"#).unwrap().0, DisconnectingReason::ScreenMirrorWorkflowStop);
     assert_eq!(parse_disconnecting(br#"{"reason":"Heat"}"#).unwrap().1, "", "no transactionId: acknowledged with \"\"");
     assert_eq!(parse_disconnecting(br#"{"reason":"Heat","transactionId":7}"#).unwrap().1, "7");
 

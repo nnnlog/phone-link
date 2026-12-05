@@ -90,11 +90,11 @@ async fn connect_message_matches_the_derived_example() {
         }},
         "attributes": {"Object": {
             "flightRing": {"String": "Public"},
-            "appVersion": {"String": "1.26092.119.0"},
+            "appVersion": {"String": "1.26101.119.0"},
             "displayName": {"String": "test-mac"}
         }},
         "displayName": {"String": "test-mac"},
-        "appVersion": {"String": "1.26092.119.0"},
+        "appVersion": {"String": "1.26101.119.0"},
         "installationId": {"String": installation_id},
         "contractVersion": {"Double": 3.99}
     });
@@ -560,7 +560,7 @@ async fn the_platform_connect_carries_the_connect_requests_trace_context() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn became_connected_connects_at_most_once_per_60_s() {
+async fn became_connected_connects_once_more_than_60_whole_seconds_after_the_last_that_ran() {
     let h = Harness::new();
     h.app.start().unwrap();
     // Engine start with a linked phone: one background connect.
@@ -576,11 +576,14 @@ async fn became_connected_connects_at_most_once_per_60_s() {
         .send_event(SessionEvent::Connected(DcgClient::new("11111111-2222-3333-4444-555555555555", Environment::Prod)));
     tokio::time::sleep(Duration::from_secs(30)).await;
     h.sessions.send_event(SessionEvent::Connected(phone()));
-    tokio::time::sleep(Duration::from_secs(29)).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    // Exactly 60 whole seconds later: still nothing.
+    h.sessions.send_event(SessionEvent::Connected(phone()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(h.messenger.requests().len(), 2);
 
-    // 60 s after the last connect it sent: allowed again.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // 61 s after the time the last connect that ran recorded: allowed again.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     h.sessions.send_event(SessionEvent::Connected(phone()));
     h.messenger.wait_requests(3).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -588,6 +591,36 @@ async fn became_connected_connects_at_most_once_per_60_s() {
 
     // A second start does nothing.
     h.app.start().unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(h.messenger.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn became_connected_records_no_time_when_its_connect_is_dropped_and_runs_one_at_a_time() {
+    let h = started().await;
+    let (tx, rx) = oneshot::channel();
+    let mut first = Some(rx);
+    h.messenger.set_responder(move |_| match first.take() {
+        Some(rx) => Reply::Later(rx),
+        None => Reply::Now(result_response(0)),
+    });
+
+    // A background connect in flight: the became-connected connect is dropped and records nothing.
+    let app = h.app.clone();
+    let in_flight = tokio::spawn(async move { app.send_connect(ConnectKind::Background, "first").await });
+    h.messenger.wait_requests(2).await;
+    h.sessions.send_event(SessionEvent::Connected(phone()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(h.messenger.requests().len(), 2);
+    tx.send(result_response(0)).unwrap();
+    sent(in_flight.await.unwrap());
+
+    // So the next trigger, a second later, runs; it hangs, and a trigger while it runs is dropped.
+    h.messenger.set_responder(|_| Reply::Hang);
+    h.sessions.send_event(SessionEvent::Connected(phone()));
+    h.messenger.wait_requests(3).await;
+    assert_eq!(h.messenger.requests()[2].trace.trace_state[0].1, "PlatformConnected");
+    h.sessions.send_event(SessionEvent::Connected(phone()));
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(h.messenger.requests().len(), 3);
 }

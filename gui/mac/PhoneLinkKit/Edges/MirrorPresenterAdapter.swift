@@ -8,9 +8,10 @@ import PhoneLinkEngine
 private let log = AppLog(category: "mirroring")
 
 /// Screen mirroring's edge on this Mac: the primary display's values, whether an audio output device
-/// exists, each session's video and each app's audio.
+/// exists, the Caps Lock state, each session's video and each app's audio.
 ///
-/// The engine calls it on its own threads, several sessions at once. Each session has its own H.264
+/// The engine calls it on its own threads, several sessions at once; it also asks for the Caps Lock
+/// state on the thread that passes a window's input in. Each session has its own H.264
 /// decoder, made on its first frame and reset when its stream ends; a decoded picture goes to the
 /// sink its window attached, so a frame counts as presented only once a window shows it. Each app's
 /// audio plays on a player of its own from its start to its end.
@@ -85,6 +86,12 @@ public final class MirrorPresenterAdapter: MirrorPresenter, @unchecked Sendable 
             width: pixels(screen.frame.width),
             height: pixels(screen.frame.height)
         )
+    }
+
+    /// The Mac's Caps Lock state now. `NSEvent.modifierFlags` is the keyboard's state, not an event's,
+    /// and is read on the calling thread: the engine may ask while the main thread waits for it.
+    public func capsLock() -> Bool {
+        NSEvent.modifierFlags.contains(.capsLock)
     }
 
     public func hasAudioOutput() -> Bool {

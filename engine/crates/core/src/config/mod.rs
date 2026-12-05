@@ -211,8 +211,8 @@ impl Default for AuthConfig {
 
 /// The resilience policy every DCG REST call goes through, outermost layer first.
 ///
-/// A concurrency limit, the total timeout, retries with back-off, a circuit breaker, the attempt
-/// timeout, and inside each attempt the resends of a 503, 504 or 429 reply.
+/// A concurrency limit, the total timeout, retries with back-off, a circuit breaker, and the attempt
+/// timeout.
 ///
 /// The limit and the breaker are kept
 /// per service client (`auth::rest_policy::ServiceClient`).
@@ -232,13 +232,8 @@ pub struct DcgRestConfig {
     pub breaker_minimum_throughput: u32,
     pub breaker_sampling: Duration,
     pub breaker_break: Duration,
-    /// Bound on one attempt, its resends included; `None` for no bound (the pairing service).
+    /// Bound on one attempt; `None` for no bound (the pairing service).
     pub attempt_timeout: Option<Duration>,
-    /// Resends of a 503, 504 or 429 reply inside one attempt.
-    pub resends: u32,
-    /// The resend wait without `Retry-After`: `resend_delay · 2^k` before resend `k`.
-    pub resend_delay: Duration,
-    pub resend_max_delay: Duration,
 }
 
 impl Default for DcgRestConfig {
@@ -253,9 +248,6 @@ impl Default for DcgRestConfig {
             breaker_sampling: secs(30),
             breaker_break: secs(5),
             attempt_timeout: Some(secs(10)),
-            resends: 3,
-            resend_delay: secs(3),
-            resend_max_delay: secs(180),
         }
     }
 }

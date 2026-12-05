@@ -28,11 +28,11 @@ use super::fake_web::FakeWeb;
 pub use super::fake_web::{SEED_PUID, da_property_json};
 use super::jwt;
 
-/// The DCG REST policy without retries or resends, so a call's outcome is its first reply: the
-/// tests of the rules above the policy script one failure per failed call. The policy itself runs in
+/// The DCG REST policy without retries, so a call's outcome is its first reply: the tests of the
+/// rules above the policy script one failure per failed call. The policy itself runs in
 /// `auth_rest_policy`.
 pub fn single_attempt_policy() -> DcgRestConfig {
-    DcgRestConfig { retries: 0, resends: 0, ..DcgRestConfig::default() }
+    DcgRestConfig { retries: 0, ..DcgRestConfig::default() }
 }
 
 /// The production policy with every wait and bound shortened for tests.
@@ -43,7 +43,6 @@ pub fn fast_policy() -> DcgRestConfig {
         breaker_sampling: Duration::from_secs(30),
         breaker_break: Duration::from_millis(500),
         attempt_timeout: Some(Duration::from_secs(1)),
-        resend_delay: Duration::from_millis(5),
         ..DcgRestConfig::default()
     }
 }

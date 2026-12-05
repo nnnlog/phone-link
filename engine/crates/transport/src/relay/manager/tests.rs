@@ -1,6 +1,7 @@
 use std::sync::atomic::AtomicBool;
 
 use super::*;
+use crate::relay::InboundKey;
 use phonelink_core::edge::standins::FixedReachability;
 use phonelink_core::seams::TokenError;
 use phonelink_core::tap::null_tap;
@@ -17,7 +18,7 @@ impl TokenSource for NoTokens {
 fn manager() -> Arc<RelayManager> {
     let ident = ClientIdentification {
         logical_device_id: "bG9naWNhbC1kZXZpY2UtaWQtZm9yLXRlc3RzLTMyYnl0ZXM=".into(),
-        app_version: "1.26092.74.0".into(),
+        app_version: "1.26101.77.0".into(),
         app_id: "MicrosoftWindows.CrossDevice_cw5n1h2txyewy".into(),
         session_id: "0f8fad5b-d9cb-469f-a165-70867728950e".into(),
         ring_name: "Public".into(),
@@ -69,4 +70,30 @@ async fn a_close_its_caller_stops_waiting_for_still_completes() {
     // The next open of the environment creates a new connection.
     let next = relay.get_or_create(&phone, TraceContext::new_root(Vec::new()));
     assert!(!Arc::ptr_eq(&connection, &next));
+}
+
+#[test]
+fn an_inbound_key_is_assigned_only_while_some_key_maps_to_its_connection() {
+    let relay = manager();
+    let key = |partner: &str, env, session: Option<&str>| ConnectionKey {
+        partner: partner.into(),
+        env,
+        connection_session_id: session.map(str::to_string),
+    };
+    let assign = |k: ConnectionKey| relay.shared.assign_inbound(k);
+
+    assert_eq!(assign(key("stranger", Environment::Prod, None)), InboundKey::Unreferenced, "no key at all");
+    relay.shared.keys.lock_or_panic().insert(key("phone", Environment::Beta, None));
+    assert_eq!(
+        assign(key("stranger", Environment::Prod, None)),
+        InboundKey::Unreferenced,
+        "a key of another environment maps to another connection"
+    );
+    assert_eq!(relay.shared.keys.lock_or_panic().len(), 1, "nothing was mapped");
+
+    relay.shared.keys.lock_or_panic().insert(key("phone", Environment::Prod, None));
+    assert_eq!(assign(key("stranger", Environment::Prod, None)), InboundKey::Assigned);
+    assert_eq!(assign(key("stranger", Environment::Prod, None)), InboundKey::Known);
+    assert_eq!(assign(key("stranger", Environment::Prod, Some("cs-1"))), InboundKey::Assigned, "a key per session");
+    assert_eq!(relay.shared.keys.lock_or_panic().len(), 4);
 }

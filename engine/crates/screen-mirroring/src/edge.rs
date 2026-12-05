@@ -1,5 +1,5 @@
-//! Mirroring's OS edge: the computer's display values the phone is told, its audio output, and the
-//! presentation of each window's video and each app's audio.
+//! Mirroring's OS edge: the computer's display values the phone is told, its audio output, its Caps
+//! Lock state, and the presentation of each window's video and each app's audio.
 //!
 //! The CLI uses [`NoPresenter`]; the tests use [`testing`].
 
@@ -30,14 +30,21 @@ pub struct AudioStreamFormat {
     pub frame_length_ms: u32,
 }
 
-/// What mirroring needs from the computer. Every method is called on an engine thread, never the main
-/// thread, and may be called from several sessions at once.
+/// What mirroring needs from the computer. Every method but [`caps_lock`](Self::caps_lock) is called on
+/// an engine thread, never the main thread, and each may be called from several sessions at once.
 #[uniffi::export(with_foreign)]
 pub trait MirrorPresenter: Send + Sync {
     /// The primary display's values, read each time the phone is configured.
     fn display_geometry(&self) -> DisplayGeometry;
     /// An audio output device exists.
     fn has_audio_output(&self) -> bool;
+    /// The computer's Caps Lock state now.
+    ///
+    /// Read when a window takes the input focus without a key or a focus change saying the state:
+    /// as its input channel opens, and on a press, scroll, touch, pen contact, drag or navigation
+    /// button. It is called on an engine thread or on the thread that passed that input in, the main
+    /// thread included, with the window's input held, so it must not wait for the main thread.
+    fn caps_lock(&self) -> bool;
     /// Decodes one H.264 access unit (Annex-B) of session `session_id`'s video and presents it in the
     /// session's window, scaled and rotated as the session's display state says. `true` when it
     /// decoded to a presented picture. Called in stream order, on a thread that may block.
@@ -52,7 +59,8 @@ pub trait MirrorPresenter: Send + Sync {
     fn audio_ended(&self, package_name: String);
 }
 
-/// The CLI's presenter: a display of 1920 × 1080 at 96 dpi with nothing to present on.
+/// The CLI's presenter: a display of 1920 × 1080 at 96 dpi with nothing to present on, and Caps Lock
+/// off.
 #[derive(Debug, Default)]
 pub struct NoPresenter;
 
@@ -61,6 +69,9 @@ impl MirrorPresenter for NoPresenter {
         DisplayGeometry { usable_width: 1920, usable_height: 1020, dpi: 96, width: 1920, height: 1080 }
     }
     fn has_audio_output(&self) -> bool {
+        false
+    }
+    fn caps_lock(&self) -> bool {
         false
     }
     fn video_frame(&self, _session_id: String, _data: Vec<u8>, _keyframe: bool) -> bool {
@@ -94,6 +105,7 @@ pub mod testing {
     pub struct RecordingPresenter {
         pub geometry: Mutex<DisplayGeometry>,
         pub audio_output: AtomicBool,
+        pub caps_lock: AtomicBool,
         pub calls: Mutex<Vec<PresenterCall>>,
     }
 
@@ -108,6 +120,7 @@ pub mod testing {
                     height: 1800,
                 }),
                 audio_output: AtomicBool::new(true),
+                caps_lock: AtomicBool::new(false),
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -127,6 +140,9 @@ pub mod testing {
         }
         fn has_audio_output(&self) -> bool {
             self.audio_output.load(Ordering::SeqCst)
+        }
+        fn caps_lock(&self) -> bool {
+            self.caps_lock.load(Ordering::SeqCst)
         }
         fn video_frame(&self, session_id: String, data: Vec<u8>, _keyframe: bool) -> bool {
             let decoded = !data.is_empty();

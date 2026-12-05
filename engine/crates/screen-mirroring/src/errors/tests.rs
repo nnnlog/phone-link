@@ -16,6 +16,9 @@ fn codes_and_takeovers() {
     assert_eq!(setup_code(808, false), 96);
     assert_eq!(setup_code(808, true), 808);
 
+    assert_eq!(phone_error_code(81, true), 813);
+    assert_eq!(phone_error_code(81, false), 81);
+
     assert_eq!(attempt_status(&AttemptError::Rejected { result: 10, reason: None }), 810);
     assert_eq!(attempt_status(&AttemptError::Connection(CloseReason::TimeoutExceeded)), 267);
     assert_eq!(attempt_status(&AttemptError::Connection(CloseReason::HostnameResolutionError)), 273);

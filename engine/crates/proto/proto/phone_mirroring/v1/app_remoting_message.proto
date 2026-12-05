@@ -9,6 +9,20 @@ message ConfigMessage {
   int32 dpi = 5;
   int32 host_display_width = 6;
   int32 host_display_height = 7;
+  int32 host_display_ppi = 8;
+  optional string transaction_id = 9;
+  optional bool free_form_enabled = 10;
+}
+
+message DefaultVirtualDisplaySizeMessage {
+  int32 width = 1;
+  int32 height = 2;
+  int32 dpi = 3;
+  int32 host_display_width = 4;
+  int32 host_display_height = 5;
+  int32 host_display_ppi = 6;
+  string transaction_id = 7;
+  optional bool free_form_enabled = 8;
 }
 
 message LaunchPhoneScreenAppMessage {
@@ -216,6 +230,7 @@ message RequestScreenLayoutMessage {
   optional int32 dpi = 5;
   optional int32 host_display_width = 6;
   optional int32 host_display_height = 7;
+  optional int32 host_display_ppi = 8;
 }
 
 message ScreenLayoutChangedMessage {

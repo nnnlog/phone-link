@@ -14,6 +14,7 @@ use tracing::{debug, info};
 
 use super::request::MirrorRequest;
 use crate::engine_bridge::EngineBridge;
+use crate::mirror::presenter;
 
 fn mouse_button(name: &str) -> MirrorMouseButton {
     match name {
@@ -80,7 +81,9 @@ impl EngineBridge {
             "mirror.key" => {
                 let scan = request.json["scan"].as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or_default();
                 let down = request.flag("down");
-                match self.as_mut().rust_mut().mirror_keyboard.event(scan, down) {
+                let event = self.as_mut().rust_mut().mirror_keyboard.event(scan, down);
+                presenter().set_keyboard_caps_lock(self.mirror_keyboard.caps_lock());
+                match event {
                     Some((key, flags)) => {
                         let action = match (down, request.flag("repeat")) {
                             (false, _) => MirrorKeyAction::Up,
@@ -122,12 +125,14 @@ impl EngineBridge {
     }
 
     /// The Caps Lock state now: the keyboards' Caps Lock light when the computer has one, else what the
-    /// windows saw of the key.
+    /// windows saw of the key. The presenter, which the engine asks when no event says it, is told too.
     fn caps_lock_now(mut self: Pin<&mut Self>) -> bool {
         if let Some(lit) = crate::mirror::caps_lock_lit() {
             self.as_mut().rust_mut().mirror_keyboard.set_caps_lock(lit);
         }
-        self.mirror_keyboard.caps_lock()
+        let on = self.mirror_keyboard.caps_lock();
+        presenter().set_keyboard_caps_lock(on);
+        on
     }
 
     /// The window of `id` became the active window: a paused app opens again when the phone can resume

@@ -75,7 +75,11 @@ enum PeerTrust {
     Kept,
     /// A new `AsyncD2D` relationship, `replaced` a pairing-era one.
     Added { replaced: bool },
-    /// The peer's relationship could not be added or its certificate rotated.
+    /// The peer's certificate changed to one that has already expired: its relationship is removed
+    /// and the peer is left out of the synced list.
+    Expired,
+    /// The peer's relationship could not be added or its certificate rotated: the peer is skipped
+    /// and stays untrusted until the next refresh.
     Failed(String),
 }
 
@@ -85,6 +89,7 @@ struct AppliedPeers {
     removed_count: usize,
     added_count: usize,
     replaced_count: usize,
+    expired_count: usize,
     failed_count: usize,
     /// The last failure's text.
     last_failure: Option<String>,
@@ -98,6 +103,7 @@ impl AppliedPeers {
                 self.added_count += 1;
                 self.replaced_count += usize::from(replaced);
             }
+            PeerTrust::Expired => self.expired_count += 1,
             PeerTrust::Failed(error) => {
                 self.failed_count += 1;
                 self.last_failure = Some(error);
@@ -221,6 +227,12 @@ impl AuthService {
             replaced_count = applied.replaced_count,
             "device list applied"
         );
+        if applied.expired_count > 0 {
+            tracing::warn!(
+                expired_count = applied.expired_count,
+                "linked peers whose certificate changed to an expired one left out; their relationships removed"
+            );
+        }
         if let Some(error) = &applied.last_failure {
             tracing::warn!(
                 failed_count = applied.failed_count,
@@ -318,7 +330,8 @@ impl AuthService {
     }
 
     /// Steps 3–6 under the state lock: the own entry, the relationships of unlinked and linked
-    /// peers, the peer cache and its timestamp, persisted.
+    /// peers, the peer cache and its timestamp, persisted. A peer whose certificate changed to an
+    /// expired one is left out of the cache.
     fn apply_device_list_locked(
         &self,
         env: Environment,
@@ -352,12 +365,19 @@ impl AuthService {
         };
 
         // 5. One relationship per linked peer.
+        let mut left_out = HashSet::new();
         for peer in &peers {
-            applied.count(self.trust_peer_locked(&mut st, env, account, &self_client_id, peer, now));
+            let outcome = self.trust_peer_locked(&mut st, env, account, &self_client_id, peer, now);
+            if matches!(outcome, PeerTrust::Expired) {
+                left_out.insert(peer.id.to_ascii_lowercase());
+            }
+            applied.count(outcome);
         }
 
         // 6. Cache, timestamp.
-        st.peer_cache.insert(account.account_id.clone(), peers);
+        let synced: Vec<DeviceInfoItem> =
+            peers.into_iter().filter(|d| !left_out.contains(&d.id.to_ascii_lowercase())).collect();
+        st.peer_cache.insert(account.account_id.clone(), synced);
         if let Some(info) = st.account_info.get_mut(&account.account_id) {
             info.last_get_trusted_peer_clients_time = Some(now);
         }
@@ -441,7 +461,8 @@ impl AuthService {
     }
 
     /// The relationship at `index` already names the peer: its certificate rotated, and an unset
-    /// account or type completed as this account's `AsyncD2D`.
+    /// account or type completed as this account's `AsyncD2D`. A changed certificate that has
+    /// already expired removes the relationship instead.
     fn refresh_partner_relationship(
         &self,
         st: &mut State,
@@ -450,6 +471,15 @@ impl AuthService {
         cert: &ParsedCertificate,
         now: SystemTime,
     ) -> PeerTrust {
+        if st.trust.get(index).partner_certificate != cert.der && cert.not_after <= now {
+            let removed = st.trust.remove(index);
+            tracing::debug!(
+                partner = %removed.partner_client_id,
+                "linked peer's certificate changed to an expired one; its relationship removed"
+            );
+            return PeerTrust::Expired;
+        }
+
         let rotated = st.trust.rotate_partner_certificate(index, cert, now, &self.policy);
         let r = st.trust.get_mut(index);
         if r.msa_cid.as_deref().is_none_or(str::is_empty) || r.trust_type == CryptoTrustType::Unknown {

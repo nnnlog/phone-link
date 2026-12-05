@@ -30,6 +30,9 @@ pub const FLAG_OPTION: u64 = 1 << 19;
 /// `NSEvent.ModifierFlags.command`.
 pub const FLAG_COMMAND: u64 = 1 << 20;
 
+/// Reads the computer's Caps Lock state now.
+pub type CapsLockReader = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Where a window's input frames go: the session's input channel.
 pub trait InputSink: Send + Sync {
     fn apply(&self, change: &mut dyn FnMut(&mut InputState)) -> Result<(), ChannelError>;
@@ -124,11 +127,11 @@ pub struct InputPipe {
     /// Keys whose press was sent (by usage). Releasing everything on focus loss sends their releases
     /// but keeps them, as their key-up still comes.
     keys_held: BTreeSet<u8>,
-    /// The Caps Lock state the phone has: off when the channel opens, the computer's at each focus loss.
+    /// The Caps Lock state the phone has: off when the channel opens, turned over by each Caps Lock
+    /// press sent.
     phone_caps: bool,
-    /// Focus was gained or lost and no key was pressed since: the next key press brings the phone's
-    /// Caps Lock to the computer's.
-    lock_resync: bool,
+    /// Reads the computer's Caps Lock state for a focus gain that does not say it.
+    caps_lock: CapsLockReader,
     /// An Option key went down; the next key pressed without Option releases every held key.
     option_pressed: bool,
     /// A phone → computer drag is in progress: events outside the video are sent.
@@ -141,14 +144,9 @@ pub struct InputPipe {
     send_failing: Cell<bool>,
 }
 
-impl Default for InputPipe {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl InputPipe {
-    pub fn new() -> Self {
+    /// A window's input, with `caps_lock` reading the computer's Caps Lock state.
+    pub fn new(caps_lock: CapsLockReader) -> Self {
         Self {
             sink: None,
             focused: false,
@@ -160,7 +158,7 @@ impl InputPipe {
             touches: BTreeMap::new(),
             keys_held: BTreeSet::new(),
             phone_caps: false,
-            lock_resync: false,
+            caps_lock,
             option_pressed: false,
             drag_from_phone: false,
             pen_in_range: false,
@@ -170,7 +168,8 @@ impl InputPipe {
     }
 
     /// The input channel opened (`Some`) or closed. An opened channel starts from a phone with
-    /// nothing held and Caps Lock off, and takes the window's input at once.
+    /// nothing held and Caps Lock off, takes the window's input at once, and brings the phone's Caps
+    /// Lock to the computer's.
     pub fn set_sink(&mut self, sink: Option<Arc<dyn InputSink>>) {
         self.buttons_held.clear();
         self.active_button = None;
@@ -187,7 +186,9 @@ impl InputPipe {
         let opened = sink.is_some();
         self.sink = sink;
         if opened {
-            self.gain_focus();
+            // Taken now or held already, the focus brings the phone's Caps Lock to the computer's.
+            self.focused = true;
+            self.resync_caps_lock_now();
         }
     }
 
@@ -259,21 +260,45 @@ impl InputPipe {
         false
     }
 
+    /// Takes the input focus; gaining it brings the phone's Caps Lock to the computer's, read now.
     fn gain_focus(&mut self) {
         if !self.focused {
             self.focused = true;
-            self.lock_resync = true;
+            self.resync_caps_lock_now();
         }
     }
 
+    /// Brings the phone's Caps Lock to the computer's, read now; nothing is read while the input
+    /// channel is closed.
+    fn resync_caps_lock_now(&mut self) {
+        if self.sink.is_some() {
+            let mac_caps = (self.caps_lock)();
+            self.resync_caps_lock(mac_caps);
+        }
+    }
+
+    /// A press and a release of Caps Lock when the computer's Caps Lock state `mac_caps` differs from
+    /// the phone's, which it then turns over. Num Lock is never brought over: a Mac keyboard has no
+    /// Num Lock state to read.
+    fn resync_caps_lock(&mut self, mac_caps: bool) {
+        if self.sink.is_none() || mac_caps == self.phone_caps {
+            return;
+        }
+        self.phone_caps = mac_caps;
+        self.tap(usage::CAPS_LOCK);
+    }
+
     /// The window gained or lost the keyboard focus; `caps_lock` is the computer's Caps Lock state now.
+    /// A gain brings the phone's Caps Lock to it; a loss releases what is held and leaves the phone's
+    /// Caps Lock as it is.
     pub fn focus(&mut self, focused: bool, caps_lock: bool) {
         if focused {
-            self.gain_focus();
+            if !self.focused {
+                self.focused = true;
+                self.resync_caps_lock(caps_lock);
+            }
         } else if self.focused {
             self.release_all();
-            self.phone_caps = caps_lock;
-            self.lock_resync = true;
             self.focused = false;
         }
     }
@@ -697,8 +722,7 @@ impl InputPipe {
         match mapping {
             KeyMapping::Usage(u) if u == usage::CAPS_LOCK || u == usage::NUM_LOCK => {
                 // A lock key does not repeat. A Caps Lock press that leaves the computer's state as the
-                // phone has it is not sent: a toggle back right after a focus change, or a press the
-                // computer took for switching its input source.
+                // phone has it is not sent: a press the computer took for switching its input source.
                 if repeat || (u == usage::CAPS_LOCK && caps_on == self.phone_caps) {
                     return;
                 }
@@ -706,19 +730,11 @@ impl InputPipe {
                     self.phone_caps = caps_on;
                 }
             }
-            _ if self.lock_resync => {
-                self.lock_resync = false;
-                if caps_on != self.phone_caps {
-                    self.phone_caps = caps_on;
-                    self.tap(usage::CAPS_LOCK);
-                }
-            }
-            _ => {}
+            _ => self.resync_caps_lock(caps_on),
         }
 
         if let Some(chord) = chord {
             self.chord(chord, flags & FLAG_SHIFT != 0);
-            self.lock_resync = false;
             return;
         }
 
@@ -741,8 +757,6 @@ impl InputPipe {
             }
             KeyMapping::NotSent => {}
         }
-
-        self.lock_resync = false;
     }
 
     /// A navigation button of the window: a press and a release of its usage, then the input focus

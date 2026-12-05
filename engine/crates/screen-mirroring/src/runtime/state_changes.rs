@@ -2,7 +2,7 @@
 
 use super::{Inner, Out, PhoneArgs, State};
 use crate::ScreenMirroringEvent;
-use crate::errors::code;
+use crate::errors::{code, phone_error_code};
 use crate::machine::{Details, PhoneCommand, PhoneState, SessionCommand, WindowState, phone_next};
 use crate::session::Session;
 use crate::wire::LockedState;
@@ -57,6 +57,7 @@ impl Inner {
         }
 
         s.epoch += 1;
+        s.state_changed();
         let state = s.machine.state;
         let phone_screen = s.is_phone_screen();
         if let Some(d) = &s.drag {
@@ -118,11 +119,7 @@ impl Inner {
                 (C::PhoneStateScreenOff, Some(Details::Locked { secure: false, virtual_device_streaming: vd }))
             }
             PhoneState::Error => {
-                let code = if self.all_features_disabled() {
-                    code::ALL_FEATURES_DISABLED
-                } else {
-                    args.error.unwrap_or(code::GENERIC)
-                };
+                let code = phone_error_code(args.error.unwrap_or(code::GENERIC), self.all_features_disabled());
                 (C::PhoneStateError, Some(Details::Error { code }))
             }
             PhoneState::SecureLocked | PhoneState::Locked if applies(&args.lock) => (

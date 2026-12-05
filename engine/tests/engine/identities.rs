@@ -13,6 +13,7 @@
 use crate::support::auth_world;
 use crate::support::engine_world as world;
 use crate::support::fake_hub::on_connected;
+use crate::support::scripted_phone::{FromPc, ScriptedPhone};
 use crate::support::session_log;
 
 use std::collections::BTreeSet;
@@ -222,6 +223,49 @@ async fn the_cdeh_session_stops_on_lock_and_starts_again_on_unlock() {
     );
 
     assert_ne!(cdeh.sessions.phase(&phone), SessionPhase::Stopped);
+}
+
+/// The lock's stop sends its `/PlatformDisconnectRequest` and closes the hub connection without
+/// waiting for the phone to acknowledge the request: here the phone acknowledges nothing, and every
+/// other wait for it — the acknowledgement, the request, the whole stop — is an hour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lock_stop_closes_the_hub_connection_without_waiting_for_the_phone_to_acknowledge() {
+    let w = World::new(None).await;
+    w.h.seed_session();
+
+    let lock = Arc::new(FixedLock::new(LockState::Unlocked));
+    let edges = Edges { lock: lock.clone(), ..w.h.edges() };
+    let mut config = w.two_identities();
+    config.dcg.ack_timeout = Duration::from_secs(3600);
+    config.platform.send_disconnect_request_timeout = Duration::from_secs(3600);
+    config.platform.session_maximum_wait = Duration::from_secs(3600);
+
+    let engine = EngineCore::build(config, edges, World::feature_edges(), MemoryTap::new(), w.h.core_events())
+        .expect("engine builds");
+    engine.start(None).await.expect("start sequence");
+    w.connect_phone(|| engine.phone_connected()).await;
+    w.quiesce().await;
+
+    let session = w.hub.session(0).await;
+    let sent_before = session.invocations().len();
+
+    lock.set(LockState::Locked);
+    engine.system_event(SystemEvent::ScreenLocked);
+    assert!(session.wait_closed(Duration::from_secs(20)).await, "the lock's stop closes the hub connection");
+
+    let mut reader = ScriptedPhone::new(&w.phone_id);
+    let routes: Vec<String> = session.invocations()[sent_before..]
+        .iter()
+        .filter(|i| i.target_id() == Some(w.phone_id.as_str()))
+        .filter_map(|i| match reader.on_pc_packet(&i.packet()?.to_value()) {
+            FromPc::Fragment { message: Some(message), .. } => message.route().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        routes.iter().any(|r| r == "/PlatformDisconnectRequest"),
+        "the stop sent its disconnect request first: {routes:?}"
+    );
 }
 
 /// With a CDEH identity the App layer rides the CDEH identity's connection: its `connect` reaches the phone

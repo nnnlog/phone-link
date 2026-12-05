@@ -298,6 +298,67 @@ struct SettingsModelTests {
         #expect(world.engine.writes.isEmpty)
     }
 
+    /// The phone area's clipboard tile is the same toggle as Settings' "Share clipboard": on while
+    /// the toggle is on, a click turns the toggle the other way, and Settings shows the change.
+    @Test func theClipboardTileShowsAndTurnsThePhonesToggle() {
+        let world = SettingsWorld()
+        world.clipboard.toggle = false
+        let model = world.makeModel()
+        model.reload()
+        #expect(model.clipboardTile == PhoneControlTile(.clipboard, "Share Clipboard", state: "Off", symbol: "doc.on.clipboard"))
+
+        model.toggleClipboardSharing()
+        #expect(world.engine.writes == ["setPhoneToggle(true)"])
+        #expect(model.clipboardTile == PhoneControlTile(.clipboard, "Share Clipboard", state: "On", symbol: "doc.on.clipboard", isOn: true))
+        #expect(model.sharesClipboard)
+
+        model.toggleClipboardSharing()
+        #expect(world.engine.writes == ["setPhoneToggle(true)", "setPhoneToggle(false)"])
+        #expect(model.clipboardTile?.isOn == false)
+        #expect(!model.sharesClipboard)
+    }
+
+    /// A change made elsewhere (Settings, the engine) shows on the tile once the engine reports it.
+    @Test func theClipboardTileFollowsAToggleChangedElsewhere() {
+        let world = SettingsWorld()
+        world.clipboard.toggle = false
+        let model = world.makeModel()
+        model.reload()
+
+        model.sharesClipboard = true
+        #expect(model.clipboardTile?.isOn == true)
+
+        world.clipboard.toggle = false
+        world.hub.post(.clipboard(change: .phoneChanged))
+        #expect(model.clipboardTile?.isOn == false)
+        #expect(model.clipboardTile?.state == "Off")
+    }
+
+    /// The tile is there exactly while the toggle applies: the phone supports clipboard sharing and
+    /// it is turned on on this Mac. A click while it is not there changes nothing.
+    @Test func theClipboardTileIsShownOnlyWhileThePhonesToggleApplies() {
+        let world = SettingsWorld()
+        world.clipboard.global = false
+        let model = world.makeModel()
+        model.reload()
+        #expect(model.clipboardTile == nil)
+        model.toggleClipboardSharing()
+        #expect(world.engine.writes.isEmpty)
+
+        world.clipboard.global = true
+        world.clipboard.capable = false
+        world.hub.post(.clipboard(change: .globalSwitchChanged(enabled: true)))
+        #expect(model.clipboardTile == nil)
+
+        world.clipboard.capable = true
+        world.hub.post(.clipboard(change: .phoneChanged))
+        #expect(model.clipboardTile?.isOn == true)
+
+        world.engine.started = false
+        world.hub.post(.clipboard(change: .phoneChanged))
+        #expect(model.clipboardTile == nil)
+    }
+
     // MARK: - Apps
 
     @Test func choicesMapToFlagsAndKeepTheOtherBits() {

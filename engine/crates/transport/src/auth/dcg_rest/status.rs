@@ -201,12 +201,6 @@ pub enum PolicyFailure {
     /// The call's service client already had `limit` calls in flight; nothing was sent.
     #[error("{limit} calls already in flight")]
     ConcurrencyLimit { limit: usize },
-    /// Still answered `status` (503, 504 or 429) after `sends` sends of one attempt.
-    #[error("HTTP {status} after {sends} sends")]
-    ResendsExhausted { status: u16, sends: u32 },
-    /// A 503, 504 or 429 whose `Retry-After` is a negative number of seconds.
-    #[error("negative Retry-After {value:?}")]
-    NegativeRetryAfter { value: String },
 }
 
 impl RestError {

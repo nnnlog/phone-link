@@ -1,9 +1,10 @@
 //! Each window's channel set: binding, opening and its messages.
 
 use super::{Inner, Scoped, merged, send_on};
+use crate::errors::{code, phone_error_code};
 use crate::input::InputSink;
 use crate::machine::{Details, SessionCommand, WindowState};
-use crate::session::{Bound, ChannelSet, Grouped, Session};
+use crate::session::{Bound, ChannelSet, Grouped, NO_RECENT_TASK, Session};
 use crate::wire::{Body, DisconnectingReason, PHONE_SCREEN_PACKAGE, scope};
 use crate::{ScreenMirroringEvent, wire};
 use phonelink_core::sync::MutexExt;
@@ -280,8 +281,11 @@ impl Inner {
     fn window_body_message(self: &Arc<Self>, id: &str, target: &str, bytes: &[u8], body: &Body) {
         match target {
             scope::APP_READY => {
-                let task = body.raw("recentTaskId").and_then(|v| v.as_i64()).unwrap_or(-1);
-                self.with_session(id, |s| s.recent_task_id = task);
+                let task = body.raw("recentTaskId").and_then(|v| v.as_i64()).unwrap_or(NO_RECENT_TASK);
+                let changed = self.state.lock_or_panic().sessions.get_mut(id).is_some_and(|s| s.app_ready(task));
+                if changed {
+                    let _ = self.events.send(ScreenMirroringEvent::SessionChanged { session_id: id.to_string() });
+                }
             }
             scope::DEVICE_RESOLUTION_CHANGED => self.on_device_resolution_changed(id, body),
             scope::ORIENTATION_CHANGED => match body.int("orientationInfo") {
@@ -372,7 +376,6 @@ impl Inner {
     }
 
     pub(super) fn disconnecting(self: &Arc<Self>, id: &str, reason: DisconnectingReason, tx: String) {
-        use DisconnectingReason as R;
         info!(session = id, disconnecting_kind = ?reason, "disconnecting received");
 
         let (message, state, pending_move) = {
@@ -387,34 +390,39 @@ impl Inner {
             send_on(m, scope::DISCONNECTING_RESULT, &wire::disconnecting_result(&tx));
         };
 
-        match reason {
-            R::CloseAll | R::CloseWindow | R::AppIsMovedToAnotherDisplay => {
-                ack(&message);
-                if reason == R::CloseWindow && state == WindowState::Restart && pending_move {
-                    return;
-                }
-                let _ = self.close_session(id);
+        let Some((command, details)) = disconnecting_change(reason, self.all_features_disabled()) else {
+            ack(&message);
+            if reason == DisconnectingReason::CloseWindow && state == WindowState::Restart && pending_move {
+                return;
             }
-            R::Heat => {
-                self.session_command(id, SessionCommand::DeviceOverheat, Some(Details::Closed { reason: None }));
-                ack(&message);
-            }
-            R::MaxApps => {
-                self.session_command(
-                    id,
-                    SessionCommand::PeerConnectionClosedSuspended,
-                    Some(Details::Closed { reason: None }),
-                );
-                ack(&message);
-            }
-            R::PowerSavingMode => {
-                self.session_command(id, SessionCommand::PowerSavingMode, Some(Details::Closed { reason: None }));
-                ack(&message);
-            }
-            _ => {
-                self.session_command(id, SessionCommand::PeerConnectionClosed, Some(Details::Closed { reason: None }));
-                ack(&message);
-            }
-        }
+            let _ = self.close_session(id);
+            return;
+        };
+
+        // The window's state changes before the acknowledgement.
+        self.session_command(id, command, Some(details));
+        ack(&message);
     }
+}
+
+/// The state change the phone's `disconnecting` of `reason` gives a window, `None` for a reason that
+/// closes it; `all_features_disabled` is whether the phone reports all its features disabled.
+pub(super) fn disconnecting_change(
+    reason: DisconnectingReason,
+    all_features_disabled: bool,
+) -> Option<(SessionCommand, Details)> {
+    use DisconnectingReason as R;
+    let closed = Details::Closed { reason: None };
+
+    Some(match reason {
+        R::CloseAll | R::CloseWindow | R::AppIsMovedToAnotherDisplay => return None,
+        R::Heat => (SessionCommand::DeviceOverheat, closed),
+        R::MaxApps => (SessionCommand::PeerConnectionClosedSuspended, closed),
+        R::PowerSavingMode => (SessionCommand::PowerSavingMode, closed),
+        R::ScreenMirrorServiceStop | R::ScreenMirrorWorkflowStop => {
+            let code = phone_error_code(code::LOST_CONNECTION, all_features_disabled);
+            (SessionCommand::PhoneStateError, Details::Error { code })
+        }
+        _ => (SessionCommand::PeerConnectionClosed, closed),
+    })
 }

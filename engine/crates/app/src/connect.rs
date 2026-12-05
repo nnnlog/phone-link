@@ -284,11 +284,12 @@ impl Draft {
     }
 }
 
-/// Connect bookkeeping: the background in-flight flag, the disconnect-trigger token and the
-/// became-`Connected` cooldown.
+/// Connect bookkeeping: the background in-flight flag, the disconnect-trigger token, and the
+/// became-`Connected` trigger's running flag and cooldown.
 pub(crate) struct ConnectState {
     background_in_flight: AtomicBool,
     cancel: Mutex<CancellationToken>,
+    connected_trigger_running: AtomicBool,
     last_connected_trigger: Mutex<Option<Instant>>,
 }
 
@@ -297,12 +298,14 @@ impl ConnectState {
         Self {
             background_in_flight: AtomicBool::new(false),
             cancel: Mutex::new(CancellationToken::new()),
+            connected_trigger_running: AtomicBool::new(false),
             last_connected_trigger: Mutex::new(None),
         }
     }
 }
 
-/// Clears the background in-flight flag when the connect ends.
+/// Clears a running flag (the background in-flight flag, the became-`Connected` trigger's) when the
+/// connect ends.
 struct BackgroundGuard<'a>(&'a AtomicBool);
 
 impl Drop for BackgroundGuard<'_> {
@@ -529,11 +532,6 @@ impl AppLayer {
             debug!(trigger = trigger.name(), "connect not sent; the App layer has not started");
             return;
         }
-        if trigger == ConnectTrigger::BecameConnected && !self.connected_cooldown_passed() {
-            debug!(trigger = trigger.name(), "connect not sent; within the cooldown of the last one");
-            return;
-        }
-
         let Some(this) = self.weak_self.upgrade() else {
             return;
         };
@@ -542,7 +540,22 @@ impl AppLayer {
             return;
         };
 
-        spawn_connect(&handle, this, trigger, kind);
+        if trigger != ConnectTrigger::BecameConnected {
+            spawn_connect(&handle, this, trigger, kind, None);
+            return;
+        }
+        if self.connect.connected_trigger_running.swap(true, Ordering::SeqCst) {
+            debug!(trigger = trigger.name(), "connect not sent; the last became-connected connect is still running");
+            return;
+        }
+        let started = Instant::now();
+        if !self.connected_cooldown_passed(started) {
+            self.connect.connected_trigger_running.store(false, Ordering::SeqCst);
+            debug!(trigger = trigger.name(), "connect not sent; within the cooldown of the last one");
+            return;
+        }
+
+        spawn_connect(&handle, this, trigger, kind, Some(started));
     }
 
     /// The disconnect trigger: cancels every in-flight connect.
@@ -552,27 +565,43 @@ impl AppLayer {
         *token = CancellationToken::new();
     }
 
-    /// At most one became-`Connected` connect per cooldown; records the time when one passes.
-    fn connected_cooldown_passed(&self) -> bool {
-        let now = Instant::now();
-        let mut last = self.connect.last_connected_trigger.lock_or_recover();
-        if let Some(t) = *last {
-            if now.saturating_duration_since(t) < self.config.app.connect_on_connected_cooldown {
-                return false;
-            }
-        }
+    /// Whether more whole seconds than the cooldown's have passed at `now` since the time the last
+    /// became-`Connected` connect that ran recorded; true before any has.
+    fn connected_cooldown_passed(&self, now: Instant) -> bool {
+        let last = *self.connect.last_connected_trigger.lock_or_recover();
+        last.is_none_or(|t| {
+            now.saturating_duration_since(t).as_secs() > self.config.app.connect_on_connected_cooldown.as_secs()
+        })
+    }
 
-        *last = Some(now);
-        true
+    /// Records the time `started` a became-`Connected` trigger took before its connect, unless the
+    /// connect was dropped for another background connect in flight.
+    fn record_connected_trigger(&self, started: Instant, result: &ConnectSendResult) {
+        if !matches!(result, ConnectSendResult::Dropped) {
+            *self.connect.last_connected_trigger.lock_or_recover() = Some(started);
+        }
     }
 }
 
-/// Sends a triggered connect in the background; one line when it fires and one when it ends.
-fn spawn_connect(handle: &Handle, app: Arc<AppLayer>, trigger: ConnectTrigger, kind: ConnectKind) {
+/// Sends a triggered connect in the background; one line when it fires and one when it ends. A
+/// became-`Connected` trigger passes the time it took before its connect; its running flag clears
+/// when the connect ends.
+fn spawn_connect(
+    handle: &Handle,
+    app: Arc<AppLayer>,
+    trigger: ConnectTrigger,
+    kind: ConnectKind,
+    connected_started: Option<Instant>,
+) {
     let phone = app.selected_phone();
     debug!(phone = phone.as_ref().map(tracing::field::display), trigger = trigger.name(), ?kind, "connect triggered");
     handle.spawn(async move {
+        let _running = connected_started.map(|_| BackgroundGuard(&app.connect.connected_trigger_running));
         let result = app.send_connect(kind, trigger.name()).await;
+
+        if let Some(started) = connected_started {
+            app.record_connected_trigger(started, &result);
+        }
         log_connect_result(phone.as_ref(), trigger.name(), kind, &result);
     });
 }

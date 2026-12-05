@@ -27,7 +27,7 @@ public enum MirrorWindowSizing {
     /// Aspects closer than this are the same.
     public static let aspectTolerance: CGFloat = 0.01
     /// The smallest window: this wide for a portrait video (aspect at most 1)…
-    public static let minimumWidth: CGFloat = 240
+    public static let minimumWidth: CGFloat = 270
     /// …and this high for a landscape one.
     public static let minimumHeight: CGFloat = 200
     /// The navigation bar under the video.
@@ -215,9 +215,9 @@ public enum MirrorWindowSizing {
 
     // MARK: - Size limits
 
-    /// The smallest window for a video of `aspect`: 240 points wide for a portrait video (the height
+    /// The smallest window for a video of `aspect`: 270 points wide for a portrait video (the height
     /// from the aspect, at most the visible height), 200 points high for a landscape one (the width
-    /// from the aspect, at least 240 points and at most the visible width).
+    /// from the aspect, at least 270 points and at most the visible width).
     public static func minimumSize(aspect: CGFloat, visible: CGRect, nonClient: CGSize) -> CGSize {
         if aspect <= 1 {
             let height = round((minimumWidth - nonClient.width) / aspect) + nonClient.height

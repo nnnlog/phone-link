@@ -242,14 +242,16 @@ private struct ConnectionNotice: View {
 }
 
 /// The phone's controls, two per row, each only while the phone offers it: Do Not Disturb, Ringer,
-/// Hotspot, Find Phone, Send Files, Phone Screen. While the phone is not connected its modes are
-/// unknown, so the tiles show names only and cannot be clicked.
+/// Hotspot, Find Phone, Send Files, Phone Screen, Share Clipboard. While the phone is not connected
+/// its modes are unknown, so the tiles show names only and cannot be clicked — except Share
+/// Clipboard, a setting this Mac keeps, which works then as it does in Settings.
 private struct PhoneControlTiles: View {
     @Environment(EngineController.self) private var controller
     @Environment(DeviceStatusModel.self) private var deviceStatus
     @Environment(HotspotModel.self) private var hotspot
     @Environment(ScreenMirroringModel.self) private var mirroring
     @Environment(FileTransferModel.self) private var files
+    @Environment(SettingsModel.self) private var settings
     @Environment(AppNavigator.self) private var navigator
 
     var body: some View {
@@ -272,11 +274,12 @@ private struct PhoneControlTiles: View {
             deviceStatus.findPhoneTile,
             files.canSend ? PhoneControlTile(.sendFiles, String(localized: "Send Files"), symbol: "arrow.up.doc") : nil,
             mirroring.isOffered ? PhoneControlTile(.phoneScreen, String(localized: "Phone Screen"), symbol: "apps.iphone") : nil,
+            settings.clipboardTile,
         ]
 
         return all.compactMap { tile in
             guard let tile else { return nil }
-            guard controller.connected else {
+            guard controller.connected || tile.id == .clipboard else {
                 return PhoneControlTile(tile.id, tile.title, symbol: tile.symbol, isEnabled: false)
             }
             return tile
@@ -293,6 +296,7 @@ private struct PhoneControlTiles: View {
         case .phoneScreen:
             NSApp.activate()
             mirroring.openPhoneScreen()
+        case .clipboard: settings.toggleClipboardSharing()
         }
     }
 }

@@ -181,7 +181,7 @@ fn the_enable_audio_button_shows_only_while_connected_and_the_volume_button_alwa
     use super::AudioButton;
     use super::session::Session;
 
-    let mut s = Session::new("s".into(), "com.example.app".into(), 0, true, false);
+    let mut s = Session::new("s".into(), "com.example.app".into(), 0, true, false, std::sync::Arc::new(|| false));
     s.audio_button = AudioButton::EnableAudio;
     assert_eq!(s.shown_audio_button(), AudioButton::None, "loading");
 

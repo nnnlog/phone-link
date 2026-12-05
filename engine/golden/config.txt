@@ -12,7 +12,7 @@ EngineConfig {
             client_type: "WEA",
             msa_client_id: "ca3b40e4-3001-4842-8f21-49c0045404f8",
             package_family: "MicrosoftWindows.CrossDevice_cw5n1h2txyewy",
-            package_version: "1.26092.74.0",
+            package_version: "1.26101.77.0",
             friendly_name: "CrossDevice",
         },
         cdeh: None,
@@ -64,9 +64,6 @@ EngineConfig {
             attempt_timeout: Some(
                 10s,
             ),
-            resends: 3,
-            resend_delay: 3s,
-            resend_max_delay: 180s,
         },
         pairing: PairingConfig {
             create_timeout: 30s,
@@ -85,9 +82,6 @@ EngineConfig {
                 breaker_sampling: 30s,
                 breaker_break: 5s,
                 attempt_timeout: None,
-                resends: 3,
-                resend_delay: 3s,
-                resend_max_delay: 180s,
             },
         },
     },
@@ -134,7 +128,7 @@ EngineConfig {
         drm_minimum_client_version: "1.23112.189.0",
     },
     app: AppConfig {
-        app_version: "1.26092.119.0",
+        app_version: "1.26101.119.0",
         contract_version: 3.99,
         request_timeout: 120s,
         background_connect_timeout: 600s,
@@ -178,7 +172,7 @@ EngineConfig {
         connected_camera: ConnectedCameraConfig {
             auto_prompt: true,
             multiple_cameras: false,
-            handle_timeout: 120s,
+            handle_timeout: 30s,
             client_signal_pause: 500ms,
             network_poll: 10s,
             low_loss_rate: 0.5,
@@ -339,7 +333,7 @@ EngineConfig {
             client_type: "PL",
             msa_client_id: "8CF55838-E496-42C5-829B-F8D6945288F3",
             package_family: "Microsoft.YourPhone_8wekyb3d8bbwe",
-            package_version: "1.26092.119.0",
+            package_version: "1.26101.119.0",
             friendly_name: "Microsoft Your Phone",
         },
         cdeh: Some(
@@ -348,7 +342,7 @@ EngineConfig {
                     client_type: "WEA",
                     msa_client_id: "ca3b40e4-3001-4842-8f21-49c0045404f8",
                     package_family: "MicrosoftWindows.CrossDevice_cw5n1h2txyewy",
-                    package_version: "1.26092.74.0",
+                    package_version: "1.26101.77.0",
                     friendly_name: "CrossDevice",
                 },
                 capabilities: [
@@ -405,9 +399,6 @@ EngineConfig {
             attempt_timeout: Some(
                 10s,
             ),
-            resends: 3,
-            resend_delay: 3s,
-            resend_max_delay: 180s,
         },
         pairing: PairingConfig {
             create_timeout: 30s,
@@ -426,9 +417,6 @@ EngineConfig {
                 breaker_sampling: 30s,
                 breaker_break: 5s,
                 attempt_timeout: None,
-                resends: 3,
-                resend_delay: 3s,
-                resend_max_delay: 180s,
             },
         },
     },
@@ -475,7 +463,7 @@ EngineConfig {
         drm_minimum_client_version: "1.23112.189.0",
     },
     app: AppConfig {
-        app_version: "1.26092.119.0",
+        app_version: "1.26101.119.0",
         contract_version: 3.99,
         request_timeout: 120s,
         background_connect_timeout: 600s,
@@ -519,7 +507,7 @@ EngineConfig {
         connected_camera: ConnectedCameraConfig {
             auto_prompt: true,
             multiple_cameras: false,
-            handle_timeout: 120s,
+            handle_timeout: 30s,
             client_signal_pause: 500ms,
             network_poll: 10s,
             low_loss_rate: 0.5,

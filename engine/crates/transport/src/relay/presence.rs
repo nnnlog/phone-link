@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use super::connection::{HubConnection, InvokeError};
-use super::{ConnectionKey, RelayShared};
+use super::{ConnectionKey, InboundKey, RelayShared};
 use phonelink_core::codec::hub::{
     self, HubCodecError, MultiplexPacket, OnConnectedPayload, StringValueError, TraceContextPacket, method,
 };
@@ -509,8 +509,10 @@ fn session_based_id(conn: &HubConnection, value: &Value, sender: &str) -> Result
     Ok(id)
 }
 
-/// Hands an accepted inbound packet to the DCG layer, first reporting a sender that contacted the
-/// PC before any partner connection existed for it.
+/// Hands an accepted inbound packet to the DCG layer, first mapping its key to this connection and
+/// reporting a sender that contacted the PC before any partner connection existed for it. A packet
+/// on a connection no key maps to any more (one being closed) is still handed over, but its sender
+/// is neither mapped nor reported.
 fn deliver_packet(
     conn: &HubConnection,
     sender: String,
@@ -522,12 +524,17 @@ fn deliver_packet(
     let env = conn.env();
     let shared = conn.shared();
     let key = ConnectionKey { partner: sender.clone(), env, connection_session_id: connection_session_id.clone() };
-    let new_key = shared.keys.lock_or_panic().insert(key);
 
-    if new_key && connection_session_id.is_none() && !entered {
-        // The phone contacted the PC first: report it so a partner connection is created for it.
-        tracing::info!(env = %env, sender, "inbound sender auto-assigned to this connection");
-        shared.emit(RelayEvent::PartnerConnected(DcgClient::new(sender.clone(), env)));
+    match shared.assign_inbound(key) {
+        InboundKey::Assigned if connection_session_id.is_none() && !entered => {
+            // The phone contacted the PC first: report it so a partner connection is created for it.
+            tracing::info!(env = %env, sender, "inbound sender auto-assigned to this connection");
+            shared.emit(RelayEvent::PartnerConnected(DcgClient::new(sender.clone(), env)));
+        }
+        InboundKey::Unreferenced => {
+            tracing::debug!(env = %env, sender, "inbound sender not assigned; no key maps to this connection any more");
+        }
+        InboundKey::Known | InboundKey::Assigned => {}
     }
 
     match shared.packet_sink() {

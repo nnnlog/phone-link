@@ -85,8 +85,9 @@ impl DcgRest {
     }
 
     /// `GET /DeviceAuthProxy/GetDeviceInfoList?api-version=1.5.0&filter=&top=20` → `DeviceInfoItem[]`.
-    /// A `certificates` object with any key but `CTSelfSigned` / `SelfSigned` / `PKI` makes the
-    /// whole list invalid.
+    ///
+    /// A success without a body (empty or `null`), or a `certificates` object with any key but
+    /// `CTSelfSigned` / `SelfSigned` / `PKI`, makes the whole list invalid.
     pub async fn device_info_list(
         &self,
         env: Environment,
@@ -115,6 +116,13 @@ impl DcgRest {
                 None,
             )
             .await?;
+
+        if matches!(reply.body.trim(), "" | "null") {
+            return Err(RestError::InvalidResponse {
+                call: CALL,
+                detail: format!("HTTP {} without a body", reply.status),
+            });
+        }
 
         Self::parse(CALL, &reply)
     }

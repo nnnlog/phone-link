@@ -154,7 +154,8 @@ pub fn open_error(e: &ChannelOpenError, metered: bool, content: bool) -> Transfe
             {
                 TransferError::FailedConnectionLost
             }
-            ChannelOpenError::Device(
+            ChannelOpenError::Channel(PlatformChannelError::ContextSourceDropped(_))
+            | ChannelOpenError::Device(
                 DeviceConnectionError::ContextDropped
                 | DeviceConnectionError::Initialize(
                     InitializeError::ContextDropped | InitializeError::Send(_) | InitializeError::Timeout,

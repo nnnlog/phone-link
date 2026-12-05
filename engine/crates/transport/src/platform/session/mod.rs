@@ -25,9 +25,12 @@
 //! when an attempt's hub open or wake succeeds, when an attempt is cancelled, when the attempts stop,
 //! and when a retry wait runs out with the partner on the hub. They are kept when the partner joins the
 //! hub by itself or an attempt finds it there and re-announces it: a retry wait in progress then runs
-//! on, and running out with the partner still there it resets the delays and starts no attempt. An
-//! attempt that fails after the partner joined by itself waits or stops as any failed attempt, the
-//! connection staying connected. An attempt runs on the **extended budget** when, as it starts, the retry delay
+//! on, and running out with the partner still there it resets the delays and starts no attempt. A wake
+//! that fails with anything but `Cancelled` while the partner is on the hub is ignored, fatal results
+//! included: the delays reset and the connection counts as connected, with no retry wait, TTL switch or
+//! stop. An attempt whose hub open fails after the partner joined by itself waits or stops as any
+//! failed attempt, the connection staying connected: a retryable failure changes no last failure, and
+//! a stop records its failure. An attempt runs on the **extended budget** when, as it starts, the retry delay
 //! has grown past its start value or its wake would use the long TTL; a connect request cancels such
 //! an attempt and ends a retry wait, and queues behind any other. A wake the fragment layer asks for
 //! ([`PartnerConnector`]) uses the default TTL and leaves the connection's TTL alone.
@@ -202,7 +205,8 @@ impl PartnerState {
 }
 
 enum AttemptResult {
-    /// The partner is on the hub: found there and re-announced (`woken` false) or woken.
+    /// The partner is on the hub: found there and re-announced (`woken` false), or on the hub when
+    /// the wake ended — woken, or its failure ignored — which resets the delays (`woken` true).
     Connected {
         woken: bool,
     },

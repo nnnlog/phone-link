@@ -308,7 +308,9 @@ impl PartnerSessions {
         None
     }
 
-    /// The attempt's wake step: wakes the partner and waits for it.
+    /// The attempt's wake step: wakes the partner and waits for it. A wake that fails with anything
+    /// but `Cancelled` while the partner is on the hub (it joined by itself while the wake ran) counts
+    /// as woken, fatal results included: no retry wait, no TTL switch, no stop.
     async fn wake_partner(&self, partner: &DcgClient, id: u64, current: &CancellationToken) -> AttemptResult {
         let (options, ttl) = self.take_wake_params(partner);
         self.set_step(partner, id, Step::Wake);
@@ -318,6 +320,15 @@ impl PartnerSessions {
         match woken.status {
             WakeStatus::Success => AttemptResult::Connected { woken: true },
             WakeStatus::Cancelled => AttemptResult::Cancelled,
+            other if self.hub.is_partner_connected(partner) => {
+                debug!(
+                    partner = %partner,
+                    status = ?other,
+                    error = woken.cause.unwrap_or_default(),
+                    "wake failed with the partner on the hub; the failure is ignored"
+                );
+                AttemptResult::Connected { woken: true }
+            }
             other => AttemptResult::Failed { failure: ConnectionFailure::Wake(other), cause: woken.cause },
         }
     }
@@ -436,9 +447,10 @@ impl PartnerSessions {
         true
     }
 
-    /// The partner joined by itself while this attempt failed: a fatal status stops the attempts (the
-    /// connection stays connected); any other failure waits as always, and the wait running out with
-    /// the partner on the hub resets the delays.
+    /// The partner joined by itself while this attempt failed — its hub open, or its wake once the hub
+    /// no longer lists the partner: a fatal status stops the attempts and becomes the last failure (the
+    /// connection stays connected); any other failure changes no last failure and waits as always, and
+    /// the wait running out with the partner on the hub resets the delays.
     fn failed_after_join(
         &self,
         s: &mut PartnerState,

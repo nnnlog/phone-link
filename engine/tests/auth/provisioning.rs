@@ -164,7 +164,7 @@ async fn enroll_device_publishes_the_metadata_and_the_trust_certificate() {
         format!(
             concat!(
                 r#"{{"metadata":{{"capabilities":["DEVICE_STATUS","UNLINKABLE_V1"],"clientType":"WEA","#,
-                r#""clientVersion":"1.26092.74.0","consentVersion":0,"customData":"","displayName":"test-mac","#,
+                r#""clientVersion":"1.26101.77.0","consentVersion":0,"customData":"","displayName":"test-mac","#,
                 r#""isEnabled":true,"manufacture":"Unknown","modelName":"Unknown","modelVersion":"Unknown","#,
                 r#""osName":"Windows","osVersion":"10.0.26100"}},"certificates":{{"SelfSigned":["{}"]}}}}"#
             ),

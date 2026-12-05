@@ -32,18 +32,31 @@ use phonelink_core::tap::{Direction, Tap, TapEvent, TapLayer};
 use phonelink_core::types::Environment;
 
 pub use manager::RelayManager;
-use phonelink_core::sync::RwLockExt;
+use phonelink_core::sync::{MutexExt, RwLockExt};
 
 /// Capacity of the [`RelayEvent`] broadcast channel; a subscriber that falls this far behind sees
 /// `RecvError::Lagged`.
 const EVENT_CAPACITY: usize = 1024;
 
 /// One entry of the connection map: `(partnerDcgClientId, environment, connectionSessionId)`.
+///
+/// Every key of an environment maps to that environment's one connection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ConnectionKey {
     pub partner: String,
     pub env: Environment,
     pub connection_session_id: Option<String>,
+}
+
+/// What an inbound packet's key did to the connection map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InboundKey {
+    /// The key was already mapped.
+    Known,
+    /// The key was new and is now mapped to the connection the packet arrived on.
+    Assigned,
+    /// No key maps to the connection any more (it is being closed): the key is not mapped.
+    Unreferenced,
 }
 
 /// What every connection of one [`RelayManager`] shares.
@@ -65,6 +78,20 @@ pub(crate) struct RelayShared {
 impl RelayShared {
     pub(crate) fn new_session_id(&self) -> u64 {
         self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Maps the key of a packet that arrived on `key.env`'s connection, but only while some key
+    /// still maps to that connection.
+    pub(crate) fn assign_inbound(&self, key: ConnectionKey) -> InboundKey {
+        let mut keys = self.keys.lock_or_panic();
+        if keys.contains(&key) {
+            InboundKey::Known
+        } else if keys.iter().any(|k| k.env == key.env) {
+            keys.insert(key);
+            InboundKey::Assigned
+        } else {
+            InboundKey::Unreferenced
+        }
     }
 
     pub(crate) fn emit(&self, event: RelayEvent) {

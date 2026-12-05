@@ -5,7 +5,7 @@ import PhoneLinkEngine
 /// the state stays readable at a glance ("Ringer" / "Vibrate").
 public struct PhoneControlTile: Equatable, Identifiable, Sendable {
     public enum Kind: Sendable {
-        case doNotDisturb, ringer, findPhone, hotspot, sendFiles, phoneScreen
+        case doNotDisturb, ringer, findPhone, hotspot, sendFiles, phoneScreen, clipboard
     }
 
     public let id: Kind
@@ -166,5 +166,28 @@ extension HotspotModel {
         case let .working(work):
             PhoneControlTile(.hotspot, String(localized: "Hotspot"), state: work.state, symbol: "personalhotspot", isBusy: true, isEnabled: false)
         }
+    }
+}
+
+extension SettingsModel {
+    /// The clipboard tile: the phone's clipboard toggle that Settings shows as "Share clipboard", on
+    /// while the toggle is on. `nil` while the toggle does not apply: the phone does not support
+    /// clipboard sharing, or clipboard sharing is turned off on this Mac.
+    public var clipboardTile: PhoneControlTile? {
+        guard let state = clipboardState, state.applicable else { return nil }
+        let on = state.toggle
+        return PhoneControlTile(
+            .clipboard,
+            String(localized: "Share Clipboard"),
+            state: on ? String(localized: "On", comment: "Control state") : String(localized: "Off", comment: "Control state"),
+            symbol: "doc.on.clipboard",
+            isOn: on
+        )
+    }
+
+    /// What a click on the clipboard tile does: turns the phone's clipboard toggle the other way.
+    public func toggleClipboardSharing() {
+        guard let state = clipboardState, state.applicable else { return }
+        sharesClipboard = !state.toggle
     }
 }

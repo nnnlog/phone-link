@@ -137,6 +137,12 @@ pub fn setup_code(code: i32, ice_support: bool) -> i32 {
     if code == code::METERED_CONNECTION && !ice_support { code::METERED_ALTERNATE } else { code }
 }
 
+/// A window's error code for a phone-state error of `code`: 813 instead while the phone reports all
+/// its features disabled.
+pub fn phone_error_code(code: i32, all_features_disabled: bool) -> i32 {
+    if all_features_disabled { code::ALL_FEATURES_DISABLED } else { code }
+}
+
 /// The disconnection code of a connection that closed with `reason`; `requested` is the code the PC
 /// closed it with, `mac_locked` whether the computer's session is locked.
 pub fn close_code(reason: &CloseReason, requested: Option<i32>, mac_locked: bool) -> i32 {

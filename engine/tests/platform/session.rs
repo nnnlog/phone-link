@@ -612,55 +612,84 @@ async fn a_re_announce_keeps_the_delays() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failure_after_the_partner_joined_by_itself_waits_then_resets_the_delays() {
-    // The retry at 2 s wakes for 5 s; the partner joins by itself at 3 s, and the wake then fails
-    // without being fatal. The connection stays connected, the failure's 4-s wait runs out at 11 s with
-    // the partner on the hub, and that resets the delays: the interruption at 12 s wakes with the default
-    // TTL and its failure waits 2 s.
-    let w = world();
-    w.waker.script(WakeScript::now(WakeEnd::Fail(WakeStatus::DeviceUnreachable)));
-    w.waker.script(wake_after(5, WakeEnd::Fail(WakeStatus::TransportNetworkError)));
+async fn a_wake_failure_with_the_partner_on_the_hub_is_ignored() {
+    // The retry at 2 s wakes with the 45-min TTL for 5 s; the partner joins by itself at 3 s, and the
+    // wake then fails. Whatever the result, fatal ones included, the failure is ignored: no retry wait,
+    // no TTL switch, no stop, no last failure, and the delays reset, so the interruption at 8 s wakes at
+    // once with the default TTL and its failure waits 2 s.
+    for status in
+        [WakeStatus::TransportNetworkError, WakeStatus::DeviceUnreachable, WakeStatus::LtwDisabled, WakeStatus::Failure]
+    {
+        let w = world();
+        w.waker.script(WakeScript::now(WakeEnd::Fail(WakeStatus::DeviceUnreachable)));
+        w.waker.script(wake_after(5, WakeEnd::Fail(status)));
+
+        let start = tokio::time::Instant::now();
+        let sessions = w.sessions.clone();
+        tokio::spawn(async move { sessions.connect(&phone_id(), connect(StartPolicy::Default)).await });
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        w.hub.partner_joins(&phone_id());
+        tokio::time::sleep_until(start + Duration::from_secs(8)).await;
+        assert_eq!(w.sessions.phase(&phone_id()), SessionPhase::Connected, "{status:?}");
+        assert!(w.sessions.is_connected(&phone_id()), "{status:?}");
+        assert_eq!(w.sessions.last_failure(&phone_id()), None, "{status:?}");
+
+        w.hub.partner_leaves(&phone_id(), PartnerDisconnectReason::SystemReset);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(wake_times(&w, start), vec![0, 2, 8, 10], "{status:?}");
+        assert_eq!(w.waker.ttls(), vec![TTL, LONG_TTL, TTL, LONG_TTL], "{status:?}");
+    }
+}
+
+/// A hub that is down, whose next open takes 5 s and fails with `status`, and a `Default` connect
+/// whose attempt runs that open; the partner joins at 2 s, as on another hub connection the PC holds
+/// for it. Returns at 6 s, after the open failed.
+async fn open_fails_after_the_partner_joined(status: OpenStatus) -> (World, tokio::time::Instant) {
+    let w = World::with_hub(EngineConfig::default(), HubState::Disconnected);
+    w.hub.set_open_delay(Duration::from_secs(5));
+    w.hub.script_open(status);
 
     let start = tokio::time::Instant::now();
     let sessions = w.sessions.clone();
     tokio::spawn(async move { sessions.connect(&phone_id(), connect(StartPolicy::Default)).await });
 
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     w.hub.partner_joins(&phone_id());
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(w.sessions.phase(&phone_id()), SessionPhase::Connected);
-    assert_eq!(w.sessions.last_failure(&phone_id()), None, "a retryable failure records nothing");
-
-    tokio::time::sleep_until(start + Duration::from_secs(12)).await;
-    assert_eq!(w.waker.calls().len(), 2, "no attempt when the wait ran out");
-
-    w.hub.partner_leaves(&phone_id(), PartnerDisconnectReason::SystemReset);
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(wake_times(&w, start), vec![0, 2, 12, 14]);
-    assert_eq!(w.waker.ttls(), vec![TTL, LONG_TTL, TTL, LONG_TTL]);
+    tokio::time::sleep_until(start + Duration::from_secs(6)).await;
+    (w, start)
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_fatal_failure_after_the_partner_joined_by_itself_resets_the_delays_and_stays_connected() {
-    let w = world();
-    w.waker.script(WakeScript::now(WakeEnd::Fail(WakeStatus::DeviceUnreachable)));
-    w.waker.script(wake_after(5, WakeEnd::Fail(WakeStatus::LtwDisabled)));
-
-    let start = tokio::time::Instant::now();
-    let sessions = w.sessions.clone();
-    tokio::spawn(async move { sessions.connect(&phone_id(), connect(StartPolicy::Default)).await });
-
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    w.hub.partner_joins(&phone_id());
-    tokio::time::sleep(Duration::from_secs(5)).await;
+async fn a_retryable_hub_open_failure_after_the_partner_joined_waits_its_retry_delay_and_records_nothing() {
+    // The open's failure at 5 s doubles the retry delay to 2 s and its wait follows; the connection stays
+    // connected with no last failure. The interruption at 6 s opens at once, and that open's failure
+    // waits 4 s: the next open is at 10 s.
+    let (w, start) = open_fails_after_the_partner_joined(OpenStatus::InternetError).await;
     assert_eq!(w.sessions.phase(&phone_id()), SessionPhase::Connected);
     assert!(w.sessions.is_connected(&phone_id()));
-    assert_eq!(w.sessions.last_failure(&phone_id()), Some(ConnectionFailure::Wake(WakeStatus::LtwDisabled)));
+    assert_eq!(w.sessions.last_failure(&phone_id()), None);
 
+    w.hub.set_open_delay(Duration::ZERO);
+    w.hub.script_open(OpenStatus::InternetError);
     w.hub.partner_leaves(&phone_id(), PartnerDisconnectReason::SystemReset);
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(wake_times(&w, start), vec![0, 2, 8, 10]);
-    assert_eq!(w.waker.ttls(), vec![TTL, LONG_TTL, TTL, LONG_TTL]);
+    tokio::time::sleep_until(start + Duration::from_millis(9_900)).await;
+    assert_eq!(w.hub.opens().len(), 2, "the interruption's open; the next waits 4 s");
+
+    tokio::time::sleep_until(start + Duration::from_millis(10_100)).await;
+    assert_eq!(w.hub.opens().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fatal_hub_open_failure_after_the_partner_joined_stops_the_attempts_and_is_the_last_failure() {
+    let (w, _) = open_fails_after_the_partner_joined(OpenStatus::NonTransientAuthFailure).await;
+    assert_eq!(w.sessions.phase(&phone_id()), SessionPhase::Connected);
+    assert!(w.sessions.is_connected(&phone_id()));
+    assert_eq!(w.sessions.last_failure(&phone_id()), Some(ConnectionFailure::Hub(OpenStatus::NonTransientAuthFailure)));
+
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(w.hub.opens().len(), 1, "no attempt after the stop");
+    assert!(w.waker.calls().is_empty());
 }
 
 // ------------------------------------------------------------------------------------------------

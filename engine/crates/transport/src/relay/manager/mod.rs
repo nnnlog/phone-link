@@ -202,11 +202,13 @@ impl HubControl for RelayManager {
         self.shared.events.subscribe()
     }
 
-    /// Stops `env`'s connection and removes it with its keys, so the next open creates a new one.
+    /// Removes `env`'s connection with its keys and stops it, so the next open creates a new one.
     ///
-    /// The close runs in its own task, so a caller that stops waiting (a timeout, a `select!`)
-    /// cannot leave it half done: a connection taken out of its slot is always disposed, with its
-    /// `Closed` reaction on the environment's presence, before the next open may create a new one.
+    /// The keys go first, so a packet the connection still delivers while it closes maps no sender
+    /// to it. The close runs in its own task, so a caller that stops waiting (a timeout, a
+    /// `select!`) cannot leave it half done: a connection taken out of its slot is always disposed,
+    /// with its `Closed` reaction on the environment's presence, before the next open may create a
+    /// new one.
     async fn close(&self, env: Environment) {
         let slot = self.slot(env).clone();
         let shared = self.shared.clone();
@@ -214,8 +216,8 @@ impl HubControl for RelayManager {
             let _lifecycle = slot.lifecycle.lock().await;
             let connection = slot.connection.lock_or_panic().take();
             if let Some(connection) = connection {
-                connection.dispose().await;
                 shared.keys.lock_or_panic().retain(|k| k.env != env);
+                connection.dispose().await;
             }
         });
 

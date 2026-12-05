@@ -109,6 +109,7 @@ pub struct SessionView {
     pub content_area: Option<(i32, i32, i32, i32)>,
     pub navigation_buttons: bool,
     pub button_order: Option<String>,
+    /// The phone's recent task the window shows, `-1` for none ([`session::Session::recent_task_id`]).
     pub recent_task_id: i64,
     pub screen_layout: Option<i32>,
     /// The app's last screen layout on this computer, kept per package from the phone's layout statuses

@@ -67,7 +67,7 @@ fn services_token_failures_map_as_the_dispatcher_calls_auth_failures() {
         AuthError::from_rest(RestError::InvalidResponse { call: "SignIn", detail: "no accessToken".into() }),
         AuthError::from_rest(RestError::Policy {
             call: "SignIn",
-            failure: PolicyFailure::ResendsExhausted { status: 503, sends: 4 },
+            failure: PolicyFailure::ConcurrencyLimit { limit: 1000 },
         }),
         AuthError::Msa(MsaError::Endpoint("HTTP 500".into())),
         AuthError::Store("keychain".into()),

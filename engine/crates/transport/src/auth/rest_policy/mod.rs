@@ -5,15 +5,14 @@
 //! 3. retries of a transient attempt (a reply with status ≥ 500, 408 or 429, no reply, or the attempt
 //!    timeout) after a jittered exponential back-off, or after the reply's `Retry-After`;
 //! 4. a circuit breaker per service client, one sample per attempt;
-//! 5. the attempt timeout;
-//! 6. inside each attempt, resends of a 503, 504 or 429 reply (`Retry-Attempt: <n>`).
+//! 5. the attempt timeout.
 //!
-//! Every attempt and resend sends the same request. The reply body is read by the caller after the
-//! policy returned, so neither timeout covers it.
+//! Every attempt sends the same request, and a 503, 504 or 429 reply is an ordinary transient
+//! outcome of the retries. The reply body is read by the caller after the policy returned, so neither
+//! timeout covers it.
 //!
-//! Differs from Phone Link on Windows: a resend's `Retry-After` date is measured against UTC
-//! (Windows measures it against the PC's local clock), and an HTTP-date in another form than
-//! RFC 1123 counts as no `Retry-After`.
+//! Differs from Phone Link on Windows: an HTTP-date in another form than RFC 1123 counts as no
+//! `Retry-After`.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -27,9 +26,6 @@ use tokio::time::Instant;
 use phonelink_core::config::DcgRestConfig;
 use phonelink_core::sync::MutexExt;
 use phonelink_core::time::{days_from_civil, days_in_month};
-
-/// The header a resend carries: the resend's number, from 1.
-pub const RETRY_ATTEMPT: &str = "Retry-Attempt";
 
 /// The service client a DCG REST call belongs to; each keeps its own concurrency count and circuit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,9 +65,8 @@ impl ServiceClient {
 /// One step of a call, for the tap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// A send: its attempt (from 0), its resend number (`Retry-Attempt`, `None` for the attempt's
-    /// first send), the wait before it, and the reply's status or the error.
-    Sent { attempt: u32, resend: Option<u32>, waited: Duration, outcome: Result<u16, String> },
+    /// A send: its attempt (from 0), the wait before it, and the reply's status or the error.
+    Sent { attempt: u32, waited: Duration, outcome: Result<u16, String> },
     /// The attempt timeout ended the attempt.
     AttemptTimedOut { attempt: u32 },
     /// The circuit was open: the attempt was not sent.
@@ -81,9 +76,8 @@ pub enum Step {
 impl Step {
     pub fn to_json(&self) -> serde_json::Value {
         match self {
-            Step::Sent { attempt, resend, waited, outcome } => serde_json::json!({
+            Step::Sent { attempt, waited, outcome } => serde_json::json!({
                 "attempt": attempt,
-                "resend": resend,
                 "waited_ms": waited.as_millis() as u64,
                 "status": outcome.as_ref().ok(),
                 "error": outcome.as_ref().err(),
@@ -116,15 +110,6 @@ pub enum PolicyError {
     ConcurrencyLimit {
         limit: usize,
     },
-    /// A 503, 504 or 429 still answered after every resend of an attempt.
-    ResendsExhausted {
-        status: u16,
-        sends: u32,
-    },
-    /// A 503, 504 or 429 whose `Retry-After` is a negative number of seconds.
-    NegativeRetryAfter {
-        value: String,
-    },
 }
 
 /// The outcome of one attempt.
@@ -133,8 +118,6 @@ enum Attempt {
     NoReply(reqwest::Error),
     TimedOut(Duration),
     CircuitOpen(Duration),
-    ResendsExhausted { status: u16, sends: u32 },
-    NegativeRetryAfter(String),
 }
 
 impl Attempt {
@@ -146,7 +129,7 @@ impl Attempt {
             Attempt::Reply(r) => is_transient_status(r.status().as_u16()),
             Attempt::NoReply(e) => !(e.is_builder() || e.is_timeout() || e.is_redirect()),
             Attempt::TimedOut(_) => true,
-            Attempt::CircuitOpen(_) | Attempt::ResendsExhausted { .. } | Attempt::NegativeRetryAfter(_) => false,
+            Attempt::CircuitOpen(_) => false,
         }
     }
 
@@ -156,8 +139,6 @@ impl Attempt {
             Attempt::NoReply(e) => Err(PolicyError::NoReply(e)),
             Attempt::TimedOut(d) => Err(PolicyError::TimedOut(Bound::Attempt(d))),
             Attempt::CircuitOpen(retry_after) => Err(PolicyError::BrokenCircuit { retry_after }),
-            Attempt::ResendsExhausted { status, sends } => Err(PolicyError::ResendsExhausted { status, sends }),
-            Attempt::NegativeRetryAfter(value) => Err(PolicyError::NegativeRetryAfter { value }),
         }
     }
 }
@@ -165,11 +146,6 @@ impl Attempt {
 /// The statuses whose reply counts as a transient attempt: ≥ 500, 408, 429.
 pub fn is_transient_status(status: u16) -> bool {
     status >= 500 || status == 408 || status == 429
-}
-
-/// The statuses resent inside an attempt: 503, 504, 429.
-pub fn is_resent_status(status: u16) -> bool {
-    matches!(status, 503 | 504 | 429)
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -231,65 +207,6 @@ pub fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
 
     let date = parse_rfc1123(text)?;
     Some(date.duration_since(now).unwrap_or(Duration::ZERO))
-}
-
-/// The wait before resend `k` (from 0) of a 503, 504 or 429 reply.
-///
-/// The first `Retry-After` value as whole seconds when it is a 32-bit decimal integer; else, when
-/// it is an RFC 1123 date, the seconds component (−59…59, truncated) of the date minus `now` when
-/// that is positive, else `delay · 2^k`; else, for any other `Retry-After`, `delay`; without one,
-/// `delay · 2^k`; at most `max`.
-///
-/// A negative integer is an error carrying the value.
-pub fn resend_wait(
-    headers: &HeaderMap,
-    k: u32,
-    delay: Duration,
-    max: Duration,
-    now: SystemTime,
-) -> Result<Duration, String> {
-    let exponential = delay.saturating_mul(2u32.saturating_pow(k));
-    let wait = match headers.get(RETRY_AFTER) {
-        None => exponential,
-        Some(value) => match value.to_str().ok() {
-            Some(text) => match parse_integer(text) {
-                Some(seconds) if seconds < 0 => return Err(text.to_string()),
-                Some(seconds) => Duration::from_secs(seconds as u64),
-                None => match parse_rfc1123(text) {
-                    Some(date) => match seconds_component(date, now) {
-                        s if s > 0 => Duration::from_secs(s as u64),
-                        _ => exponential,
-                    },
-                    None => delay,
-                },
-            },
-            None => delay,
-        },
-    };
-    Ok(wait.min(max))
-}
-
-/// A 32-bit signed decimal integer with an optional sign and surrounding white space.
-fn parse_integer(text: &str) -> Option<i32> {
-    let t = text.trim_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r']);
-    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    t.strip_prefix('+').unwrap_or(t).parse().ok()
-}
-
-/// The seconds component of `date − now`, truncated toward zero in 100 ns ticks: −59…59.
-fn seconds_component(date: SystemTime, now: SystemTime) -> i64 {
-    let ticks = |t: SystemTime| -> i128 {
-        match t.duration_since(UNIX_EPOCH) {
-            Ok(d) => (d.as_nanos() / TICK_NANOS) as i128,
-            Err(e) => -((e.duration().as_nanos() / TICK_NANOS) as i128),
-        }
-    };
-
-    let whole_seconds = (ticks(date) - ticks(now)) / 10_000_000;
-    (whole_seconds % 60) as i64
 }
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -603,16 +520,15 @@ impl RestPolicy {
         self.pipelines[client.index()].breaker.lock_or_panic().state
     }
 
-    /// Runs one call: `send(None)` sends the request, `send(Some(n))` its `n`-th resend (with
-    /// `Retry-Attempt: n`). Returns the reply whose body the caller reads, or why there is none,
-    /// with every step taken.
+    /// Runs one call, `send` sending its request once per attempt. Returns the reply whose body the
+    /// caller reads, or why there is none, with every step taken.
     pub async fn execute<F, Fut>(
         &self,
         client: ServiceClient,
         send: F,
     ) -> (Result<reqwest::Response, PolicyError>, Vec<Step>)
     where
-        F: Fn(Option<u32>) -> Fut + Sync,
+        F: Fn() -> Fut + Sync,
         Fut: Future<Output = Result<reqwest::Response, reqwest::Error>> + Send,
     {
         let pipeline = &self.pipelines[client.index()];
@@ -636,7 +552,7 @@ impl RestPolicy {
         steps: &Mutex<Vec<Step>>,
     ) -> Result<reqwest::Response, PolicyError>
     where
-        F: Fn(Option<u32>) -> Fut + Sync,
+        F: Fn() -> Fut + Sync,
         Fut: Future<Output = Result<reqwest::Response, reqwest::Error>> + Send,
     {
         let mut prev = 0.0;
@@ -672,7 +588,7 @@ impl RestPolicy {
         steps: &Mutex<Vec<Step>>,
     ) -> Attempt
     where
-        F: Fn(Option<u32>) -> Fut + Sync,
+        F: Fn() -> Fut + Sync,
         Fut: Future<Output = Result<reqwest::Response, reqwest::Error>> + Send,
     {
         let admitted = pipeline.breaker.lock_or_panic().before_attempt(Instant::now());
@@ -682,10 +598,10 @@ impl RestPolicy {
         }
 
         let sample = Sample { breaker: &pipeline.breaker, recorded: false };
-        let resends = self.resends(attempt, waited, send, steps);
+        let sent = Self::send_once(attempt, waited, send, steps);
         let outcome = match self.cfg.attempt_timeout {
-            None => resends.await,
-            Some(bound) => match tokio::time::timeout(bound, resends).await {
+            None => sent.await,
+            Some(bound) => match tokio::time::timeout(bound, sent).await {
                 Ok(outcome) => outcome,
                 Err(_) => {
                     steps.lock_or_panic().push(Step::AttemptTimedOut { attempt });
@@ -698,58 +614,24 @@ impl RestPolicy {
         outcome
     }
 
-    async fn resends<F, Fut>(&self, attempt: u32, waited: Duration, send: &F, steps: &Mutex<Vec<Step>>) -> Attempt
+    /// One send of the request, recorded as a step.
+    async fn send_once<F, Fut>(attempt: u32, waited: Duration, send: &F, steps: &Mutex<Vec<Step>>) -> Attempt
     where
-        F: Fn(Option<u32>) -> Fut + Sync,
+        F: Fn() -> Fut + Sync,
         Fut: Future<Output = Result<reqwest::Response, reqwest::Error>> + Send,
     {
-        let sent = |resend: Option<u32>, waited: Duration, result: &Result<reqwest::Response, reqwest::Error>| {
-            let outcome = match result {
-                Ok(reply) => Ok(reply.status().as_u16()),
-                Err(e) => Err(e.to_string()),
-            };
-            steps.lock_or_panic().push(Step::Sent { attempt, resend, waited, outcome });
+        let result = send().await;
+
+        let outcome = match &result {
+            Ok(reply) => Ok(reply.status().as_u16()),
+            Err(e) => Err(e.to_string()),
         };
+        steps.lock_or_panic().push(Step::Sent { attempt, waited, outcome });
 
-        let first = send(None).await;
-        sent(None, waited, &first);
-        let mut reply = match first {
-            Ok(reply) => reply,
-            Err(e) => return Attempt::NoReply(e),
-        };
-        if !is_resent_status(reply.status().as_u16()) {
-            return Attempt::Reply(reply);
+        match result {
+            Ok(reply) => Attempt::Reply(reply),
+            Err(e) => Attempt::NoReply(e),
         }
-
-        for k in 0..self.cfg.resends {
-            let wait = match resend_wait(
-                reply.headers(),
-                k,
-                self.cfg.resend_delay,
-                self.cfg.resend_max_delay,
-                SystemTime::now(),
-            ) {
-                Ok(wait) => wait,
-                Err(value) => return Attempt::NegativeRetryAfter(value),
-            };
-
-            drop(reply);
-            tokio::time::sleep(wait).await;
-            let next = send(Some(k + 1)).await;
-            sent(Some(k + 1), wait, &next);
-            reply = match next {
-                Ok(reply) => reply,
-                Err(e) => return Attempt::NoReply(e),
-            };
-            if !is_resent_status(reply.status().as_u16()) {
-                return Attempt::Reply(reply);
-            }
-        }
-
-        if self.cfg.resends == 0 {
-            return Attempt::Reply(reply);
-        }
-        Attempt::ResendsExhausted { status: reply.status().as_u16(), sends: self.cfg.resends + 1 }
     }
 }
 

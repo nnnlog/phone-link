@@ -386,7 +386,7 @@ Window {
     }
 
     title: name
-    minimumWidth: 240
+    minimumWidth: 270
     minimumHeight: 200
     width: 400
     height: 780
@@ -871,9 +871,9 @@ Window {
             }
         }
 
-        // Recent Apps, Home and Back, each 40 pixels wide, 60 apart (less in a window under 240 wide),
-        // centered; they act while the window is connected, and do not take the keyboard focus from the
-        // video.
+        // Recent Apps, Home and Back, each 40 pixels wide, 60 apart, centered (the smallest window is
+        // wider than the 240 pixels they take); they act while the window is connected, and do not take
+        // the keyboard focus from the video.
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: window.navigationBarHeight
@@ -882,7 +882,7 @@ Window {
 
             Row {
                 anchors.centerIn: parent
-                spacing: parent.width >= 240 ? 60 : Math.max(0, (parent.width - 120) / 2)
+                spacing: 60
 
                 Repeater {
                     model: [

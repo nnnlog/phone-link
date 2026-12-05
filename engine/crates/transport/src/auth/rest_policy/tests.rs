@@ -82,43 +82,6 @@ fn retry_after_of_the_retry() {
     assert_eq!(retry_after(&two, now), None);
 }
 
-#[test]
-fn resend_waits() {
-    let now = at("Wed, 28 Oct 2026 12:00:00 GMT");
-    let d = Duration::from_secs(3);
-    let max = Duration::from_secs(180);
-    let wait = |h: Option<&str>, k| resend_wait(&headers(h), k, d, max, now);
-
-    // Without Retry-After: 3, 6, 12 s.
-    assert_eq!(wait(None, 0), Ok(Duration::from_secs(3)));
-    assert_eq!(wait(None, 1), Ok(Duration::from_secs(6)));
-    assert_eq!(wait(None, 2), Ok(Duration::from_secs(12)));
-
-    // An integer, capped at 180 s; a sign and white space are allowed; negative is an error.
-    assert_eq!(wait(Some("0"), 2), Ok(Duration::ZERO));
-    assert_eq!(wait(Some("+5"), 0), Ok(Duration::from_secs(5)));
-    assert_eq!(wait(Some("600"), 0), Ok(max));
-    assert_eq!(wait(Some("-2"), 0), Err("-2".to_string()));
-    assert_eq!(wait(Some("-0"), 1), Ok(Duration::ZERO));
-
-    // A date: its seconds component when positive, else the exponential wait.
-    assert_eq!(wait(Some("Wed, 28 Oct 2026 12:00:20 GMT"), 1), Ok(Duration::from_secs(20)));
-    assert_eq!(wait(Some("Wed, 28 Oct 2026 12:01:30 GMT"), 0), Ok(Duration::from_secs(30)));
-    assert_eq!(wait(Some("Wed, 28 Oct 2026 12:01:00 GMT"), 1), Ok(Duration::from_secs(6)), "a whole minute");
-    assert_eq!(wait(Some("Wed, 28 Oct 2026 11:59:50 GMT"), 2), Ok(Duration::from_secs(12)), "past");
-
-    // Any other form: the base delay.
-    assert_eq!(wait(Some("1.5"), 2), Ok(d));
-    assert_eq!(wait(Some("Wed, 28-Oct-26 12:00:20 GMT"), 2), Ok(d));
-
-    // Truncated seconds of a fractional difference.
-    let later = now + Duration::from_millis(400);
-    assert_eq!(
-        resend_wait(&headers(Some("Wed, 28 Oct 2026 12:00:05 GMT")), 0, d, max, later),
-        Ok(Duration::from_secs(4))
-    );
-}
-
 fn cfg() -> DcgRestConfig {
     DcgRestConfig {
         breaker_minimum_throughput: 4,

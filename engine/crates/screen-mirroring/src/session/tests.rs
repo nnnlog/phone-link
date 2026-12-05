@@ -95,3 +95,44 @@ fn navigation_buttons_only_for_gesture_navigation() {
         assert!(!d.navigation_buttons(), "the phone's own bar shows in the video");
     }
 }
+
+fn window() -> Session {
+    Session::new("s1".into(), "com.a".into(), 0, true, false, Arc::new(|| false))
+}
+
+#[test]
+fn the_recent_task_follows_each_new_task_the_app_reports() {
+    let mut s = window();
+    assert_eq!(s.recent_task_id, NO_RECENT_TASK);
+
+    assert!(s.app_ready(7));
+    assert!(!s.app_ready(7), "the same task changes nothing");
+    assert!(!s.app_ready(NO_RECENT_TASK), "no task keeps the last one");
+    assert_eq!(s.recent_task_id, 7);
+
+    assert!(s.app_ready(9));
+    assert_eq!(s.recent_task_id, 9, "a new task replaces the last one");
+}
+
+#[test]
+fn a_window_that_errs_restarts_or_is_closed_forgets_its_recent_task() {
+    use crate::machine::{Details, SessionCommand as C};
+
+    let cases = [
+        (C::PhoneStateError, Details::Error { code: 81 }, WindowState::Error, NO_RECENT_TASK),
+        (C::MoveToVirtualDisplay, Details::Restart { task_transfer: false }, WindowState::Restart, NO_RECENT_TASK),
+        (C::PeerConnectionClosed, Details::Closed { reason: None }, WindowState::Closed, NO_RECENT_TASK),
+        (C::PeerConnectionClosedSuspended, Details::Closed { reason: None }, WindowState::Suspended, 7),
+        (C::DeviceOverheat, Details::Closed { reason: None }, WindowState::DeviceOverheat, 7),
+    ];
+
+    for (command, details, state, task) in cases {
+        let mut s = window();
+        s.app_ready(7);
+
+        assert!(s.machine.apply(command, Some(details)));
+        s.state_changed();
+
+        assert_eq!((s.machine.state, s.recent_task_id), (state, task), "{command:?}");
+    }
+}

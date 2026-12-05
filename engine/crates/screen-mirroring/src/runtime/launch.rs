@@ -4,6 +4,7 @@ use super::{Inner, Out, PendingPhoneScreen, PhoneArgs, SetupFailure, State, send
 use crate::drag::WindowDrag;
 use crate::errors::setup_code;
 use crate::gates::{AppsFeatureType, PhoneValues};
+use crate::input::CapsLockReader;
 use crate::machine::{PhoneCommand, PhoneState, SessionCommand, WindowState};
 use crate::session::{Session, TrueTouchBypass};
 use crate::wire::{PHONE_SCREEN_PACKAGE, launch_flags, scope, screen_layout};
@@ -20,8 +21,16 @@ impl Inner {
         st.next_order += 1;
 
         let settings = self.settings();
-        let mut session =
-            Session::new(id.clone(), package.to_string(), order, pc_initiated, settings.do_not_show_true_touch);
+        let presenter = self.presenter.clone();
+        let caps_lock: CapsLockReader = Arc::new(move || presenter.caps_lock());
+        let mut session = Session::new(
+            id.clone(),
+            package.to_string(),
+            order,
+            pc_initiated,
+            settings.do_not_show_true_touch,
+            caps_lock,
+        );
         session.drag = Some(WindowDrag::new(
             id.clone(),
             session.input.clone(),

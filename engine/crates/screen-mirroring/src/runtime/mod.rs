@@ -43,6 +43,9 @@ mod transactions;
 mod window_actions;
 mod windows;
 
+#[cfg(test)]
+mod tests;
+
 /// The phone record's `DeviceAssetCategory` values the layout switch reads.
 const ASSET_PHONE: u32 = 1;
 const ASSET_TABLET: u32 = 2;

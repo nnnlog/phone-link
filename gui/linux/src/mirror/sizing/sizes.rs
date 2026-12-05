@@ -8,7 +8,7 @@ const DEFAULT_SHARE: f64 = 0.75;
 /// Aspects closer than this are the same.
 const ASPECT_TOLERANCE: f64 = 0.01;
 /// The smallest window: this wide for a portrait video (aspect at most 1)…
-const MINIMUM_WIDTH: f64 = 240.0;
+const MINIMUM_WIDTH: f64 = 270.0;
 /// …and this high for a landscape one.
 const MINIMUM_HEIGHT: f64 = 200.0;
 /// The navigation bar under the video.
@@ -39,8 +39,8 @@ pub(super) fn default_size(aspect: f64, visible: Size, non_client: Size) -> Size
 
 /// The smallest window for a video of `aspect`.
 ///
-/// It is 240 pixels wide for a portrait video (the height from the aspect, at most the visible height),
-/// 200 pixels high for a landscape one (the width from the aspect, at least 240 pixels and at most the
+/// It is 270 pixels wide for a portrait video (the height from the aspect, at most the visible height),
+/// 200 pixels high for a landscape one (the width from the aspect, at least 270 pixels and at most the
 /// visible width).
 pub(super) fn minimum_size(aspect: f64, visible: Size, non_client: Size) -> Size {
     if aspect <= 1.0 {

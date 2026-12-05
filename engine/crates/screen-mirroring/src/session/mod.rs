@@ -10,13 +10,16 @@ use tracing::warn;
 
 use super::AudioButton;
 use super::drag::WindowDrag;
-use super::input::InputPipe;
+use super::input::{CapsLockReader, InputPipe};
 use super::machine::{SessionMachine, WindowState};
 use super::wire::{FocusableState, PHONE_SCREEN_PACKAGE, property};
 use phonelink_core::sync::MutexExt;
 use phonelink_nano::channel::blob::BlobChannel;
 use phonelink_nano::channel::message::MessageChannel;
 use phonelink_nano::channel::{ChannelType, RawChannel};
+
+/// [`Session::recent_task_id`] of a window without a recent task, as `appReady` says "none".
+pub const NO_RECENT_TASK: i64 = -1;
 
 /// What the phone says about a window's display.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +168,8 @@ pub struct Session {
     /// Drag and drop with the computer; set when the runtime creates the window.
     pub drag: Option<Arc<WindowDrag>>,
     pub display: Display,
+    /// The phone's recent task the window shows: the last task other than [`NO_RECENT_TASK`] its app
+    /// reported itself ready with, until the window errs, restarts or is closed on the phone.
     pub recent_task_id: i64,
     pub focus: FocusableState,
     /// The window can present video.
@@ -190,7 +195,15 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(id: String, package: String, order: u64, pc_initiated: bool, do_not_show_true_touch: bool) -> Self {
+    /// Window `id` of `package`; `caps_lock` reads the computer's Caps Lock state for its input.
+    pub fn new(
+        id: String,
+        package: String,
+        order: u64,
+        pc_initiated: bool,
+        do_not_show_true_touch: bool,
+        caps_lock: CapsLockReader,
+    ) -> Self {
         Self {
             id,
             package,
@@ -201,10 +214,10 @@ impl Session {
             machine: SessionMachine::new(do_not_show_true_touch),
             epoch: 0,
             bound: None,
-            input: Arc::new(Mutex::new(InputPipe::new())),
+            input: Arc::new(Mutex::new(InputPipe::new(caps_lock))),
             drag: None,
             display: Display::default(),
-            recent_task_id: -1,
+            recent_task_id: NO_RECENT_TASK,
             focus: FocusableState::NotInFocus,
             window_ready: false,
             window_ready_notify: Arc::new(Notify::new()),
@@ -221,6 +234,23 @@ impl Session {
 
     pub fn is_phone_screen(&self) -> bool {
         self.package == PHONE_SCREEN_PACKAGE
+    }
+
+    /// The window's app reported itself ready with recent task `task` (`appReady`): a task other
+    /// than [`NO_RECENT_TASK`] becomes the window's, replacing the last; `true` when it changed.
+    pub fn app_ready(&mut self, task: i64) -> bool {
+        if task == NO_RECENT_TASK || task == self.recent_task_id {
+            return false;
+        }
+        self.recent_task_id = task;
+        true
+    }
+
+    /// The window's state changed: in Error, Restart or Closed it no longer has a recent task.
+    pub fn state_changed(&mut self) {
+        if matches!(self.machine.state, WindowState::Error | WindowState::Restart | WindowState::Closed) {
+            self.recent_task_id = NO_RECENT_TASK;
+        }
     }
 
     /// The audio button the title bar shows now: *enable audio* only while the window is connected;

@@ -108,7 +108,7 @@ struct MirrorWindowSizingTests {
             content: CGSize(width: 100, height: 200), current: CGRect(x: 100, y: 100, width: 400, height: 352),
             fallbackAspect: 400.0 / 300.0, previous: nil, visible: visible, nonClient: nonClient
         ))
-        #expect(tiny.size == CGSize(width: 240, height: 532), "240 wide for a portrait video")
+        #expect(tiny.size == CGSize(width: 270, height: 592), "270 wide for a portrait video")
     }
 
     /// The frame before the last reshape returns for its aspect when it fits the visible area, wherever
@@ -145,10 +145,10 @@ struct MirrorWindowSizingTests {
     }
 
     @Test func theSmallestWindowFollowsTheAspect() {
-        #expect(MirrorWindowSizing.minimumSize(aspect: 0.45, visible: visible, nonClient: nonClient) == CGSize(width: 240, height: 585))
-        #expect(MirrorWindowSizing.minimumSize(aspect: 1, visible: visible, nonClient: nonClient) == CGSize(width: 240, height: 292), "1 is portrait")
+        #expect(MirrorWindowSizing.minimumSize(aspect: 0.45, visible: visible, nonClient: nonClient) == CGSize(width: 270, height: 652))
+        #expect(MirrorWindowSizing.minimumSize(aspect: 1, visible: visible, nonClient: nonClient) == CGSize(width: 270, height: 322), "1 is portrait")
         #expect(MirrorWindowSizing.minimumSize(aspect: 2, visible: visible, nonClient: nonClient) == CGSize(width: 296, height: 200))
-        #expect(MirrorWindowSizing.minimumSize(aspect: 1.2, visible: visible, nonClient: nonClient) == CGSize(width: 240, height: 200), "at least 240 wide")
+        #expect(MirrorWindowSizing.minimumSize(aspect: 1.2, visible: visible, nonClient: nonClient) == CGSize(width: 270, height: 200), "at least 270 wide")
         let short = CGRect(x: 0, y: 0, width: 1600, height: 400)
         #expect(MirrorWindowSizing.minimumSize(aspect: 0.3, visible: short, nonClient: nonClient).height == 400, "at most the visible height")
     }

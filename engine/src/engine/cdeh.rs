@@ -92,7 +92,8 @@ impl EngineCore {
 
     /// Stops the CDEH identity's session to the selected phone in the background (a local
     /// disconnect), as CDEH does when the session locks, the phone is disabled or leaves the CDEH
-    /// identity's linked devices; `stop` names which. Nothing without a CDEH identity.
+    /// identity's linked devices; `stop` names which. The lock's stop does not wait for the phone to
+    /// acknowledge its disconnect request; every other stop does. Nothing without a CDEH identity.
     pub(super) fn stop_cdeh_session(&self, stop: CdehStop) {
         self.submit_cdeh_change(SessionChange::Stop(stop));
     }
@@ -209,6 +210,13 @@ impl CdehStop {
         self.trace_names().1
     }
 
+    /// Whether the stop's `/PlatformDisconnectRequest` skips the phone's acknowledgement: only the
+    /// lock's stop, which completes once the request is sent to the hub and closes the hub connection
+    /// without waiting for the phone.
+    fn skips_partner_ack(self) -> bool {
+        self == Self::SessionLocked
+    }
+
     /// A fresh root trace context whose trace state names the stop's scenario and trigger.
     pub(super) fn trace(self) -> TraceContext {
         let (scenario, trigger) = self.trace_names();
@@ -295,7 +303,7 @@ async fn run_change(
         SessionChange::Skip(refusal) => refusal.log(&phone, identity),
         SessionChange::Stop(stop) => {
             info!(%phone, identity_type = identity, trigger = stop.trigger_id(), "the identity's session stopping");
-            sessions.disconnect(&phone, stop.trace()).await;
+            sessions.disconnect_with(&phone, stop.skips_partner_ack(), stop.trace()).await;
         }
         SessionChange::Start { request, trigger } => {
             info!(%phone, identity_type = identity, trigger = trigger.trigger_id(), "the identity's session starting");

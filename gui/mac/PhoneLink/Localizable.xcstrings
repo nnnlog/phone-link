@@ -7277,6 +7277,16 @@
         }
       }
     },
+    "Share Clipboard" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "클립보드 공유"
+          }
+        }
+      }
+    },
     "Share clipboard" : {
       "localizations" : {
         "ko" : {
