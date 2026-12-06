@@ -133,4 +133,3 @@ a store error; they are recorded so a later reader does not mistake them for pro
 | Remote snipping: the per-phone state is one row of the phone's `remote_snipping` store, with the phone's last capability answer (none, capable, not capable); the rate limit, the set of phones whose new-photo publication was handled, and the thumbnails of shown notifications live in memory; a store or switch failure counts the phone as covered (no photos notification) and drops a publication; the trace state of each request carries its scenario and trigger names | `features::remote_snipping` |
 | `Environment` is not exported: no exported call uses it, and its Swift name would shadow SwiftUI's `Environment` | `types` |
 | The phone's TURN `credential` from CloudRelay is redacted in tap events like a bearer token | `auth::dcg_rest` |
-| Nano device connection: one device connection per phone is kept while something holds it | `nano::device` |

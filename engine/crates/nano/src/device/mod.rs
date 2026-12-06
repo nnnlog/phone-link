@@ -13,6 +13,7 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use prost::Message as _;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::channel::audio::AudioTarget;
@@ -214,6 +215,14 @@ impl PlatformChannel {
         if let Some(a) = &self.audio {
             a.close();
         }
+    }
+}
+
+/// A platform channel that is dropped closes its children: the device connection may stay open
+/// after it.
+impl Drop for PlatformChannel {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -608,8 +617,8 @@ impl DeviceConnection {
         let mut announced: HashSet<ChannelType> = HashSet::new();
         let mut opening: FuturesUnordered<BoxFuture<'static, Result<OpenedChild, ChannelError>>> =
             FuturesUnordered::new();
-        let (mut message, mut listening) = (None, HashMap::new());
-        let (mut blob, mut video, mut input, mut audio) = (None, None, None, None);
+        let mut children = Children { kind, message: None, blob: None, video: None, input: None, audio: None };
+        let mut listening = HashMap::new();
 
         while announced.len() < expected || !opening.is_empty() {
             tokio::select! {
@@ -622,20 +631,19 @@ impl DeviceConnection {
                     opening.push(open_child(t, c, targets.clone()));
                 }
                 Some(opened) = opening.next(), if !opening.is_empty() => match opened? {
-                    OpenedChild::Message(m, l) => (message, listening) = (Some(m), l),
-                    OpenedChild::Blob(b) => blob = Some(b),
-                    OpenedChild::Video(v) => video = Some(v),
-                    OpenedChild::Input(i) => input = Some(i),
-                    OpenedChild::Audio(a) => audio = Some(a),
+                    OpenedChild::Message(m, l) => (children.message, listening) = (Some(m), l),
+                    OpenedChild::Blob(b) => children.blob = Some(b),
+                    OpenedChild::Video(v) => children.video = Some(v),
+                    OpenedChild::Input(i) => children.input = Some(i),
+                    OpenedChild::Audio(a) => children.audio = Some(a),
                 },
             }
         }
 
-        let message = message.expect("every platform channel has a message channel");
+        let message = children.message.take().expect("every platform channel has a message channel");
         debug!(?kind, %scenario, "platform channel open");
 
         // Keyed by the feature's own sub-scope.
-        let mut listening = listening;
         let listeners = subs
             .iter()
             .map(|sub| (sub.to_string(), listening.remove(&format!("{prefix}{sub}")).expect("registered above")))
@@ -646,12 +654,47 @@ impl DeviceConnection {
             scenario_id: scenario.to_string(),
             channel_id: channel_id.to_string(),
             message,
-            blob,
-            video,
-            input,
-            audio,
+            blob: children.blob.take(),
+            video: children.video.take(),
+            input: children.input.take(),
+            audio: children.audio.take(),
         };
         Ok((channel, listeners))
+    }
+}
+
+/// The children that have opened of a platform channel that is not open yet. Dropped, it closes
+/// them, except those of a `NamedStreams` channel, which stay open until the device connection
+/// closes.
+struct Children {
+    kind: PlatformChannelType,
+    message: Option<MessageChannel>,
+    blob: Option<BlobChannel>,
+    video: Option<VideoTarget>,
+    input: Option<InputSource>,
+    audio: Option<AudioTarget>,
+}
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        if self.kind == PlatformChannelType::NamedStreams {
+            return;
+        }
+        if let Some(m) = &self.message {
+            m.close();
+        }
+        if let Some(b) = &self.blob {
+            b.close();
+        }
+        if let Some(v) = &self.video {
+            v.close();
+        }
+        if let Some(i) = &self.input {
+            i.close();
+        }
+        if let Some(a) = &self.audio {
+            a.close();
+        }
     }
 }
 
@@ -714,19 +757,81 @@ fn watch_closed(partner: DcgClient, message: &MessageChannel, connection: &NanoC
 
 type Opening = Shared<BoxFuture<'static, Result<Arc<DeviceConnection>, DeviceConnectionError>>>;
 
+/// The uses of a kept connection.
+#[derive(Debug, Clone, Copy, Default)]
+struct Uses {
+    count: usize,
+    /// When the last use was dropped; `None` while there is one.
+    unused_since: Option<Instant>,
+}
+
+/// A use of a shared device connection, held for as long as the connection is needed: by a platform
+/// channel, for as long as the channel lives.
+///
+/// The connection stays open while a use of it exists and, after the last one is dropped, for
+/// [`NanoConfig::device_connection_idle_timeout`] more.
+#[derive(Debug)]
+pub struct DeviceUse {
+    device: Arc<DeviceConnection>,
+    uses: Arc<watch::Sender<Uses>>,
+}
+
+impl std::ops::Deref for DeviceUse {
+    type Target = DeviceConnection;
+
+    fn deref(&self) -> &DeviceConnection {
+        &self.device
+    }
+}
+
+impl Drop for DeviceUse {
+    fn drop(&mut self) {
+        self.uses.send_modify(|uses| {
+            uses.count -= 1;
+            if uses.count == 0 {
+                uses.unused_since = Some(Instant::now());
+            }
+        });
+    }
+}
+
+/// A connection [`DeviceConnections`] keeps open, and its uses.
+struct Kept {
+    device: Arc<DeviceConnection>,
+    uses: Arc<watch::Sender<Uses>>,
+}
+
+impl Kept {
+    /// One more use of the connection.
+    fn take(&self) -> DeviceUse {
+        self.uses.send_modify(|uses| {
+            uses.count += 1;
+            uses.unused_since = None;
+        });
+        DeviceUse { device: self.device.clone(), uses: self.uses.clone() }
+    }
+
+    fn is(&self, device: &Weak<DeviceConnection>) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.device), device.as_ptr())
+    }
+}
+
 /// One device connection per partner: a second request reuses the open one, concurrent requests join
 /// the one opening.
 ///
-/// An open connection closes when the context handle it was opened for drops, and is not reused
-/// after that. These are the camera's and the file features' connections; screen mirroring opens its
-/// connection on its own path.
+/// A connection stays open while a [`DeviceUse`] of it exists and for
+/// [`NanoConfig::device_connection_idle_timeout`] after the last one is dropped, so operations that
+/// follow one another share it: every open starts work on the phone that outlasts the connection.
+/// It also closes when the context handle it was opened for drops, and is not reused after that.
+/// These are the camera's and the file features' connections; screen mirroring opens its connection
+/// on its own path.
 pub struct DeviceConnections {
     config: NanoConfig,
     relay: Arc<dyn RelaySource>,
     hosts: Option<Vec<HostAddress>>,
     /// The `cs_initialize_message` transport preference (0 = none).
     transport_preference: i32,
-    open: Mutex<HashMap<DcgClient, Weak<DeviceConnection>>>,
+    open: Mutex<HashMap<DcgClient, Kept>>,
     opening: Mutex<HashMap<DcgClient, Opening>>,
 }
 
@@ -742,20 +847,15 @@ impl DeviceConnections {
         })
     }
 
-    /// The device connection on `handle`'s phone: the open one, the one opening, or a new one.
-    pub async fn get_or_open(
-        self: &Arc<Self>,
-        handle: &ContextHandle,
-    ) -> Result<Arc<DeviceConnection>, DeviceConnectionError> {
+    /// A use of the device connection on `handle`'s phone: the open one, the one opening, or a new one.
+    pub async fn get_or_open(self: &Arc<Self>, handle: &ContextHandle) -> Result<DeviceUse, DeviceConnectionError> {
         if handle.is_dropped() {
             return Err(DeviceConnectionError::ContextDropped);
         }
 
         let partner = handle.partner.clone();
-        if let Some(c) = self.open.lock_or_panic().get(&partner).and_then(Weak::upgrade) {
-            if !c.is_closed() && !c.context_dropped() {
-                return Ok(c);
-            }
+        if let Some(device) = self.reuse(&partner) {
+            return Ok(device);
         }
 
         let opening = {
@@ -776,10 +876,70 @@ impl DeviceConnections {
 
         let result = opening.await;
         self.opening.lock_or_panic().remove(&partner);
-        if let Ok(c) = &result {
-            self.open.lock_or_panic().insert(partner, Arc::downgrade(c));
+        result.map(|device| self.keep(device))
+    }
+
+    /// A use of the connection kept for `partner`, unless it closed or its context handle dropped.
+    fn reuse(&self, partner: &DcgClient) -> Option<DeviceUse> {
+        let open = self.open.lock_or_panic();
+        let kept = open.get(partner)?;
+        (!kept.device.is_closed() && !kept.device.context_dropped()).then(|| kept.take())
+    }
+
+    /// A use of `device`, which is kept from now on unless it already is.
+    fn keep(self: &Arc<Self>, device: Arc<DeviceConnection>) -> DeviceUse {
+        let mut open = self.open.lock_or_panic();
+        if let Some(kept) = open.get(&device.partner).filter(|kept| Arc::ptr_eq(&kept.device, &device)) {
+            return kept.take();
         }
-        result
+
+        let (uses, unused) = watch::channel(Uses::default());
+        let kept = Kept { device: device.clone(), uses: Arc::new(uses) };
+        let first = kept.take();
+        tokio::spawn(close_when_idle(
+            Arc::downgrade(self),
+            Arc::downgrade(&device),
+            device.closed(),
+            unused,
+            self.config.device_connection_idle_timeout,
+        ));
+        open.insert(device.partner.clone(), kept);
+        first
+    }
+
+    /// Closes the kept connection `device` if it has had no use since `unused_since`. `false` when it
+    /// was taken up in the meantime and is still kept.
+    fn close_unused(&self, device: &Weak<DeviceConnection>, unused_since: Instant) -> bool {
+        let kept = {
+            let mut open = self.open.lock_or_panic();
+            let Some(partner) = open.iter().find(|(_, kept)| kept.is(device)).map(|(partner, _)| partner.clone())
+            else {
+                // Another connection took its place.
+                return true;
+            };
+
+            let uses = *open[&partner].uses.borrow();
+            if uses.count > 0 || uses.unused_since != Some(unused_since) {
+                return false;
+            }
+            open.remove(&partner)
+        };
+
+        if let Some(kept) = kept {
+            info!(partner = %kept.device.partner, "device connection closed; nothing used it");
+            kept.device.close();
+        }
+        true
+    }
+
+    /// Stops keeping `device`, which closed.
+    fn forget(&self, device: &Weak<DeviceConnection>) {
+        let kept = {
+            let mut open = self.open.lock_or_panic();
+            let partner = open.iter().find(|(_, kept)| kept.is(device)).map(|(partner, _)| partner.clone());
+            partner.and_then(|partner| open.remove(&partner))
+        };
+        drop(kept);
     }
 
     async fn open_now(&self, handle: &ContextHandle) -> Result<DeviceConnection, DeviceConnectionError> {
@@ -811,6 +971,49 @@ impl DeviceConnections {
             r = run => r,
             _ = dropped.cancelled() => Err(DeviceConnectionError::ContextDropped),
         }
+    }
+}
+
+/// Closes a kept connection once it has had no use for `idle`, and has `connections` forget it when
+/// it closes for another reason.
+async fn close_when_idle(
+    connections: Weak<DeviceConnections>,
+    device: Weak<DeviceConnection>,
+    mut closed: watch::Receiver<bool>,
+    mut uses: watch::Receiver<Uses>,
+    idle: Duration,
+) {
+    loop {
+        let unused_since = uses.borrow_and_update().unused_since;
+        let idle_over = async {
+            match unused_since {
+                Some(since) => {
+                    tokio::time::sleep_until(since + idle).await;
+                    since
+                }
+                None => std::future::pending().await,
+            }
+        };
+
+        tokio::select! {
+            _ = closed.wait_for(|c| *c) => break,
+            changed = uses.changed() => {
+                // Every use is gone and the connection is no longer kept: it closed with them.
+                if changed.is_err() {
+                    return;
+                }
+            }
+            since = idle_over => {
+                let Some(connections) = connections.upgrade() else { return };
+                if connections.close_unused(&device, since) {
+                    return;
+                }
+            }
+        }
+    }
+
+    if let Some(connections) = connections.upgrade() {
+        connections.forget(&device);
     }
 }
 

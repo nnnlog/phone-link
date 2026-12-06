@@ -460,6 +460,8 @@ pub struct NanoConfig {
     /// A device connection must complete (its message channel open) within this, counted from the
     /// phone's `cs_initialize_ack_message`.
     pub device_connection_timeout: Duration,
+    /// A device connection that nothing uses any more stays open this long, for the next use.
+    pub device_connection_idle_timeout: Duration,
     /// The phone's `cs_initialize_ack_message` must arrive within this.
     pub initialize_ack_timeout: Duration,
     /// A platform channel's creation result, and the opening of its Nano channels, within this each.
@@ -491,6 +493,7 @@ impl Default for NanoConfig {
         Self {
             attempt_timeout: secs(90),
             device_connection_timeout: secs(60),
+            device_connection_idle_timeout: secs(60),
             initialize_ack_timeout: secs(30),
             platform_channel_creation_timeout: secs(30),
             named_streams_close_timeout: secs(10),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::channel::testing::pair;
+use crate::channel::testing::{Loopback, pair};
 
 fn raw(announcement: &str) -> RawChannel {
     pair(announcement, 1000).0.0
@@ -169,4 +169,109 @@ async fn a_platform_channel_over_a_dropped_handle_is_not_requested() {
 
     assert_eq!(created.unwrap_err(), PlatformChannelError::ContextSourceDropped(AcceptanceReason::Unspecified));
     assert!(requests.try_recv().is_err(), "nothing sent");
+}
+
+/// Device connections with the default idle timeout, to keep connections the tests open themselves.
+fn connections() -> (Arc<DeviceConnections>, Duration) {
+    let config = NanoConfig::default();
+    let idle = config.device_connection_idle_timeout;
+    (DeviceConnections::new(config, Arc::new(crate::cloud_relay::NoRelay), None), idle)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_stays_open_for_the_idle_timeout_after_its_last_use() {
+    let (device, _phone, close_asked) = offline_device().await;
+    let (_hub, handle) = context();
+    let (connections, idle) = connections();
+    let second = Duration::from_secs(1);
+
+    drop(connections.keep(device.bound_to(&handle)));
+    tokio::time::sleep(idle - second).await;
+    assert!(!*close_asked.borrow(), "open until the timeout");
+
+    tokio::time::sleep(second * 2).await;
+    assert!(*close_asked.borrow(), "closed after the timeout");
+    assert!(connections.reuse(&partner()).is_none(), "and no longer kept");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_use_within_the_idle_timeout_takes_the_connection_up_again() {
+    let (device, _phone, close_asked) = offline_device().await;
+    let (_hub, handle) = context();
+    let (connections, idle) = connections();
+    let second = Duration::from_secs(1);
+
+    drop(connections.keep(device.bound_to(&handle)));
+    tokio::time::sleep(idle - second).await;
+    let again = connections.reuse(&partner()).expect("the kept connection");
+
+    tokio::time::sleep(idle * 2).await;
+    assert!(!*close_asked.borrow(), "open while used");
+
+    // The timeout counts from the last drop, not from the first.
+    drop(again);
+    tokio::time::sleep(idle - second).await;
+    assert!(!*close_asked.borrow(), "open until the timeout");
+
+    tokio::time::sleep(second * 2).await;
+    assert!(*close_asked.borrow(), "closed after the timeout");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_closed_is_not_reused() {
+    let (device, _phone, _) = offline_device().await;
+    let (_hub, handle) = context();
+    let (connections, _) = connections();
+
+    let held = connections.keep(device.bound_to(&handle));
+    held.close();
+    held.closed().wait_for(|c| *c).await.unwrap();
+
+    assert!(connections.reuse(&partner()).is_none());
+}
+
+/// The children of a platform channel of `kind` of which only the Message child has opened, the
+/// link the PC's end closes it on, and the phone's end.
+async fn message_child_open(kind: PlatformChannelType) -> (Children, Arc<Loopback>, MessageChannel) {
+    let ((pc, link), (phone, _)) = pair("x,2,4,ScenarioId=s", 1000);
+    let (pc, phone) = tokio::join!(MessageChannel::open(pc), MessageChannel::open(phone));
+    let children = Children { kind, message: Some(pc.unwrap()), blob: None, video: None, input: None, audio: None };
+    (children, link, phone.unwrap())
+}
+
+#[tokio::test]
+async fn a_dropped_platform_channel_closes_its_children() {
+    let (mut children, link, _phone) = message_child_open(PlatformChannelType::Messaging).await;
+    let channel = PlatformChannel {
+        kind: children.kind,
+        scenario_id: "s".into(),
+        channel_id: "c".into(),
+        message: children.message.take().unwrap(),
+        blob: None,
+        video: None,
+        input: None,
+        audio: None,
+    };
+
+    drop(channel);
+
+    assert!(link.closed());
+}
+
+#[tokio::test]
+async fn a_platform_channel_that_does_not_open_closes_the_children_that_did() {
+    let (children, link, _phone) = message_child_open(PlatformChannelType::VideoStreaming).await;
+
+    drop(children);
+
+    assert!(link.closed());
+}
+
+#[tokio::test]
+async fn a_named_streams_channel_that_does_not_open_leaves_its_open_child() {
+    let (children, link, _phone) = message_child_open(PlatformChannelType::NamedStreams).await;
+
+    drop(children);
+
+    assert!(!link.closed());
 }

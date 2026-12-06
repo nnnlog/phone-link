@@ -27,3 +27,42 @@ fn framing() {
     assert_eq!(unframe(&f).unwrap(), (2, &b"abc"[..]));
     assert!(unframe(&f[..9]).is_err());
 }
+
+/// A link that counts the closes it is asked for.
+#[derive(Default)]
+struct Closes(std::sync::atomic::AtomicUsize);
+
+impl ChannelLink for Closes {
+    fn open(&self, _id: u16) -> Result<(), ChannelError> {
+        Ok(())
+    }
+    fn send(&self, _id: u16, _mode: SendMode, _payload_type: u8, _body: Vec<u8>) -> Result<(), ChannelError> {
+        Ok(())
+    }
+    fn close(&self, _id: u16) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn max_payload(&self) -> usize {
+        1000
+    }
+    fn send_queue_fill(&self) -> f64 {
+        0.0
+    }
+    fn bandwidth_bps(&self) -> f64 {
+        0.0
+    }
+}
+
+#[test]
+fn the_handles_of_one_channel_ask_for_its_close_once() {
+    let link = Arc::new(Closes::default());
+    let (_inbound_tx, inbound) = mpsc::unbounded_channel();
+    let channel = RawChannel::new(7, Announcement::parse("c,7,4").unwrap(), link.clone(), inbound);
+    let (first, second) = (channel.sender(), channel.sender());
+
+    first.close();
+    second.close();
+    channel.close();
+
+    assert_eq!(link.0.load(Ordering::Relaxed), 1);
+}

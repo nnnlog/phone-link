@@ -16,7 +16,7 @@ use phonelink_core::sync::MutexExt;
 use phonelink_core::types::{Environment, TraceContext};
 use phonelink_nano::cloud_relay::CloudRelay;
 use phonelink_nano::device::{
-    AcceptanceReason, DeviceConnection, DeviceConnectionError, DeviceConnections, Listener, PlatformChannelError,
+    AcceptanceReason, DeviceConnectionError, DeviceConnections, DeviceUse, Listener, PlatformChannelError,
     PlatformChannelType,
 };
 use phonelink_nano::named_streams::NamedStreams;
@@ -56,16 +56,15 @@ impl ChannelOpenError {
     }
 }
 
-/// A transfer's channel, holding the device connection it runs over: the connection closes once no
-/// channel or other user holds it.
+/// A transfer's channel, holding a use of the device connection it runs over.
 pub struct TransferChannel {
     streams: Arc<NamedStreams>,
-    device: Option<Arc<DeviceConnection>>,
+    device: Option<DeviceUse>,
 }
 
 impl TransferChannel {
     /// `streams` over `device` (`None` when nothing else must be kept open for it).
-    pub fn new(streams: Arc<NamedStreams>, device: Option<Arc<DeviceConnection>>) -> Arc<Self> {
+    pub fn new(streams: Arc<NamedStreams>, device: Option<DeviceUse>) -> Arc<Self> {
         Arc::new(Self { streams, device })
     }
 

@@ -14,7 +14,7 @@ use tracing::{debug, warn};
 use phonelink_core::types::TraceContext;
 use phonelink_features::shared::nano_channels::{ChannelOpenError, NanoShareChannels};
 use phonelink_nano::channel::video::{VideoEvent, VideoFrame, VideoTarget};
-use phonelink_nano::device::{DeviceConnection, PlatformChannel, PlatformChannelError, PlatformChannelType};
+use phonelink_nano::device::{DeviceUse, PlatformChannel, PlatformChannelError, PlatformChannelType};
 use phonelink_transport::platform::ContextHandle;
 
 use super::wire;
@@ -144,7 +144,7 @@ enum VideoCommand {
 struct NanoStream {
     channel: PlatformChannel,
     video: mpsc::UnboundedSender<VideoCommand>,
-    device: Arc<DeviceConnection>,
+    device: DeviceUse,
 }
 
 impl NanoStream {
@@ -152,7 +152,7 @@ impl NanoStream {
         channel: PlatformChannel,
         mut video: VideoTarget,
         listeners: HashMap<String, phonelink_nano::device::Listener>,
-        device: Arc<DeviceConnection>,
+        device: DeviceUse,
     ) -> OpenedStream {
         let (tx, inbound) = mpsc::unbounded_channel();
         for (scope, mut listener) in listeners {

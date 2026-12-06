@@ -15,6 +15,7 @@ pub mod video;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::mpsc;
 
@@ -204,6 +205,7 @@ pub struct RawChannel {
     pub announcement: Announcement,
     link: Arc<dyn ChannelLink>,
     inbound: mpsc::UnboundedReceiver<RawInbound>,
+    closed: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for RawChannel {
@@ -219,7 +221,7 @@ impl RawChannel {
         link: Arc<dyn ChannelLink>,
         inbound: mpsc::UnboundedReceiver<RawInbound>,
     ) -> Self {
-        Self { id, announcement, link, inbound }
+        Self { id, announcement, link, inbound, closed: Arc::default() }
     }
 
     /// Sends Open and waits until both sides opened. Data that arrives first stays queued.
@@ -237,7 +239,7 @@ impl RawChannel {
     }
 
     pub fn sender(&self) -> ChannelSender {
-        ChannelSender { id: self.id, link: self.link.clone() }
+        ChannelSender { id: self.id, link: self.link.clone(), closed: self.closed.clone() }
     }
 
     pub async fn recv(&mut self) -> Option<RawInbound> {
@@ -246,11 +248,19 @@ impl RawChannel {
 
     /// Splits the handle into its sending side and its inbound queue.
     pub fn split(self) -> (ChannelSender, Announcement, mpsc::UnboundedReceiver<RawInbound>) {
-        (ChannelSender { id: self.id, link: self.link }, self.announcement, self.inbound)
+        (ChannelSender { id: self.id, link: self.link, closed: self.closed }, self.announcement, self.inbound)
     }
 
     pub fn close(&self) {
-        self.link.close(self.id);
+        close_once(&self.closed, self.link.as_ref(), self.id);
+    }
+}
+
+/// Asks the connection to close channel `id` unless this channel's handles already did: by a second
+/// close the id may name another channel.
+fn close_once(closed: &AtomicBool, link: &dyn ChannelLink, id: u16) {
+    if !closed.swap(true, Ordering::Relaxed) {
+        link.close(id);
     }
 }
 
@@ -259,6 +269,7 @@ impl RawChannel {
 pub struct ChannelSender {
     id: u16,
     link: Arc<dyn ChannelLink>,
+    closed: Arc<AtomicBool>,
 }
 
 impl ChannelSender {
@@ -283,7 +294,7 @@ impl ChannelSender {
     }
 
     pub fn close(&self) {
-        self.link.close(self.id);
+        close_once(&self.closed, self.link.as_ref(), self.id);
     }
 }
 
@@ -365,6 +376,13 @@ pub mod testing {
         peer: Mutex<Option<mpsc::UnboundedSender<RawInbound>>>,
         pub sent: Mutex<Vec<(SendMode, u8, Vec<u8>)>>,
         pub max: usize,
+    }
+
+    impl Loopback {
+        /// This end asked for the channel's close.
+        pub fn closed(&self) -> bool {
+            self.peer.lock_or_panic().is_none()
+        }
     }
 
     impl ChannelLink for Loopback {

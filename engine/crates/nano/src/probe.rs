@@ -135,26 +135,32 @@ pub async fn run(
     step("context_handle", true, handle.partner.to_string());
 
     let hold = if relay_only() { Duration::from_secs(50) } else { Duration::from_secs(3) };
-    let device = if relay_only() {
-        open_relayed_device(&handle, &config, servers, phone.clone()).await
+    // The connection the probe uses: one of its own when relay-only, else a use of the shared one.
+    let connections = DeviceConnections::new(config.clone(), relay, None);
+    let (relayed, shared);
+    let device: &DeviceConnection = if relay_only() {
+        relayed = match open_relayed_device(&handle, &config, servers, phone.clone()).await {
+            Ok(d) => d,
+            Err(detail) => return step("device_connection", false, detail),
+        };
+        &relayed
     } else {
-        let connections = DeviceConnections::new(config, relay, None);
-        connections.get_or_open(&handle).await.map_err(|e| e.to_string())
-    };
-    let device = match device {
-        Ok(d) => d,
-        Err(detail) => return step("device_connection", false, detail),
+        shared = match connections.get_or_open(&handle).await {
+            Ok(d) => d,
+            Err(e) => return step("device_connection", false, e.to_string()),
+        };
+        &shared
     };
 
     step("device_connection", true, format!("{:?}", device.connection.kind));
-    probe_platform_channel(&device, &step).await;
+    probe_platform_channel(device, &step).await;
 
     tokio::time::sleep(hold).await;
     step("still_open", !device.is_closed(), format!("after {} s", hold.as_secs()));
     step("metrics_realtime", true, device.connection.realtime_metrics());
     step("metrics_cumulative", true, device.connection.cumulative_metrics());
 
-    close_device(&device);
+    close_device(device);
 }
 
 /// Closes the device connection and logs whether it closed at once.
