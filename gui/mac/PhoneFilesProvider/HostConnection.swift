@@ -8,6 +8,8 @@ let log = Logger(subsystem: "\(PhoneLinkIdentity.bundleID).PhoneFilesProvider", 
 /// service (`ServiceSource`) whenever its phone's domain exists; the latest connection serves every
 /// call. A process without a connection asks the app for one (`PhoneFilesXPC.needsHostNotification`)
 /// when it starts and when a call finds none; the call waits briefly for it, then fails as unreachable.
+/// The request and the answer to the app's `attach` both name this process, so the app can tell a
+/// request that crossed its connection to this process from one of another process.
 final class HostConnection: NSObject, NSXPCListenerDelegate, PhoneFilesExtension, @unchecked Sendable {
     static let shared = HostConnection()
 
@@ -15,6 +17,8 @@ final class HostConnection: NSObject, NSXPCListenerDelegate, PhoneFilesExtension
     private static let attachWait: TimeInterval = 10
 
     let listener = NSXPCListener.anonymous()
+    /// This process among the extension's processes.
+    private let identity = UUID().uuidString
     private let lock = NSLock()
     private var connection: NSXPCConnection?
     private var waiting: [(NSXPCConnection) -> Void] = []
@@ -30,7 +34,7 @@ final class HostConnection: NSObject, NSXPCListenerDelegate, PhoneFilesExtension
     /// Asks the app to connect to this process.
     private func askForHost() {
         DistributedNotificationCenter.default().postNotificationName(
-            PhoneFilesXPC.needsHostNotification, object: nil, userInfo: nil, deliverImmediately: true
+            PhoneFilesXPC.needsHostNotification, object: identity, userInfo: nil, deliverImmediately: true
         )
     }
 
@@ -71,8 +75,8 @@ final class HostConnection: NSObject, NSXPCListenerDelegate, PhoneFilesExtension
 
     // MARK: - PhoneFilesExtension
 
-    func attach(reply: @escaping @Sendable () -> Void) {
-        reply()
+    func attach(reply: @escaping @Sendable (String) -> Void) {
+        reply(identity)
     }
 
     func progress(requestID: String, done: Int64, total: Int64) {

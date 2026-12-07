@@ -9,10 +9,12 @@ import Foundation
 public enum PhoneFilesXPC {
     /// The extension's service the app connects to.
     public static let serviceName = NSFileProviderServiceName("\(PhoneLinkIdentity.bundleID).phone-files.host")
-    /// Posted (as a distributed notification, with no user info) by an extension process that has no
-    /// connection to the app: when it starts, and when a call finds none. The system starts and stops
-    /// extension processes on its own, and a connection the app opened ends with the process it went to,
-    /// so the app connects again when it sees this.
+    /// Posted (as a distributed notification whose object is the posting process's identity, with no
+    /// user info) by an extension process that has no connection to the app: when it starts, and when a
+    /// call finds none. The system starts and stops extension processes on its own, and a connection the
+    /// app opened ends with the process it went to, so the app connects again when it sees this, unless
+    /// its connection already goes to the posting process (`PhoneFilesExtension.attach` names it): the
+    /// request was posted while that connection was on its way.
     public static let needsHostNotification = Notification.Name("\(PhoneLinkIdentity.bundleID).phone-files.needs-host")
     /// The domain of the errors the host returns; the code is a `PhoneFilesXPCError`.
     public static let errorDomain = "\(PhoneLinkIdentity.bundleID).phone-files"
@@ -116,7 +118,8 @@ public struct PhoneFileChangeSet: Codable, Sendable, Equatable {
 
 /// The extension's side.
 @objc public protocol PhoneFilesExtension {
-    /// The app is there; the extension keeps this connection for its calls.
-    func attach(reply: @escaping @Sendable () -> Void)
+    /// The app is there; the extension keeps this connection for its calls and answers with its
+    /// process's identity, the object of the `needsHostNotification`s it posts.
+    func attach(reply: @escaping @Sendable (String) -> Void)
     func progress(requestID: String, done: Int64, total: Int64)
 }

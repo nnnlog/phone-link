@@ -10,8 +10,9 @@ private let log = AppLog(category: "phone-files")
 /// the app keeps a connection to the domain's extension and serves its calls (`PhoneFilesHostService`);
 /// every change of the tree signals the working set. The system starts and stops extension processes
 /// on its own and a connection ends with its process, so the app connects again whenever an extension
-/// process asks for it (`PhoneFilesXPC.needsHostNotification`), and after each connection tells the
-/// system to retry what failed while the app was unreachable.
+/// process asks for it (`PhoneFilesXPC.needsHostNotification`), unless its connection already goes to
+/// that process (`PhoneFilesPeer`), and after each connection tells the system to retry what failed
+/// while the app was unreachable.
 @MainActor
 public final class PhoneFilesDomains {
     /// How long a lost connection waits before the app connects again.
@@ -21,6 +22,8 @@ public final class PhoneFilesDomains {
     private let service: PhoneFilesHostService
     private var domain: NSFileProviderDomain?
     private var connection: NSXPCConnection?
+    /// The extension process `connection` goes to, and the processes that asked for a connection.
+    private var peer = PhoneFilesPeer()
     private var reconciling: Task<Void, Never>?
     private var reconcileAgain = false
     /// A connection is being asked for; a second request waits for it.
@@ -38,8 +41,9 @@ public final class PhoneFilesDomains {
             forName: PhoneFilesXPC.needsHostNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.extensionNeedsHost() }
+        ) { [weak self] note in
+            let asker = note.object as? String
+            MainActor.assumeIsolated { self?.extensionNeedsHost(asker) }
         }
 
         hub.onEvent { [weak self] event in
@@ -135,13 +139,28 @@ public final class PhoneFilesDomains {
         signal(wanted.identifier.rawValue)
     }
 
-    /// An extension process has no connection to the app: the one the app holds went to a process that
-    /// is gone (or is about to be replaced), so it connects again.
-    private func extensionNeedsHost() {
+    /// Extension process `asker` has no connection to the app. The one the app holds may go to a process
+    /// that is gone (or is about to be replaced), so the app connects again, unless that connection goes
+    /// to `asker` itself: its request was posted while the connection was on its way.
+    private func extensionNeedsHost(_ asker: String?) {
+        guard let asker else {
+            log.error("phone-files extension's request for a connection names no process; ignored")
+            return
+        }
         guard let domain else { return }
         log.debug("phone-files extension asks for a connection")
-        disconnect()
-        connect(domain)
+
+        let answer = peer.asked(by: asker)
+        guard connection != nil else {
+            connect(domain)
+            return
+        }
+
+        if answer == .replace {
+            log.info("phone-files extension connection goes to another process than the one that asks; connecting again")
+            disconnect()
+            connect(domain)
+        }
     }
 
     /// Asks the system for the extension's service and its connection; `attach` takes it on the main
@@ -192,22 +211,43 @@ public final class PhoneFilesDomains {
         }
         connection.resume()
 
+        // The connection calls its error handlers on its own queue. Without `@Sendable` a handler would take
+        // this method's main-actor isolation, and the check of that isolation stops the app when it is called there.
         let callFailed = LoggedOnce()
-        let proxy = ExtensionProxy(connection.remoteObjectProxyWithErrorHandler { error in
+        let proxy = ExtensionProxy(connection.remoteObjectProxyWithErrorHandler { @Sendable error in
             // Progress reports call it for each chunk: the first failure of a connection is logged.
             if callFailed.first() {
                 log.notice("call to the phone-files extension failed: \(error: error); later failures of this connection are not logged")
             }
         } as? PhoneFilesExtension)
         service.setProgressSink { id, done, total in proxy.extension?.progress(requestID: id, done: done, total: total) }
-        proxy.extension?.attach {}
-
         self.connection = connection
+
+        // The first call: its answer names the process the connection reached.
+        let greeting = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] error in
+            Task { @MainActor in self?.attachFailed(id, error) }
+        } as? PhoneFilesExtension
+        greeting?.attach { [weak self] process in
+            Task { @MainActor in self?.attached(id, to: process) }
+        }
+    }
+
+    /// The extension process the connection reached answered the first call.
+    private func attached(_ id: ObjectIdentifier, to process: String) {
+        guard let current = connection, ObjectIdentifier(current) == id, let domain else { return }
+
+        guard peer.answered(by: process) == .keep else {
+            log.info("phone-files extension connection reached another process than the one that asked; connecting again")
+            disconnect()
+            connect(domain)
+            return
+        }
+
         connectFailureLogged = false
         log.info("phone-files extension connected")
 
         // What failed while the app could not be reached is tried again now, not after the system's back-off.
-        if let domain, let manager = NSFileProviderManager(for: domain) {
+        if let manager = NSFileProviderManager(for: domain) {
             manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { error in
                 if let error {
                     log.notice("unreachable errors not cleared: \(error: error); the system retries after its back-off")
@@ -216,21 +256,44 @@ public final class PhoneFilesDomains {
         }
     }
 
+    /// The first call was not answered, which leaves the connection of no use.
+    private func attachFailed(_ id: ObjectIdentifier, _ error: Error) {
+        guard let current = connection, ObjectIdentifier(current) == id else { return }
+
+        if !connectFailureLogged {
+            connectFailureLogged = true
+            log.error("phone-files extension did not answer the app: \(error: error); retried, later failures are not logged")
+        }
+        dropConnection()
+    }
+
     private func disconnect() {
         service.setProgressSink(nil)
         connection?.invalidationHandler = nil
         connection?.interruptionHandler = nil
         connection?.invalidate()
         connection = nil
+        peer = PhoneFilesPeer()
     }
 
     private func connectionLost(_ lost: ObjectIdentifier) {
         // A connection already replaced ends without effect.
         guard let current = connection, ObjectIdentifier(current) == lost else { return }
         log.info("phone-files extension connection lost")
-        connection = nil
-        service.setProgressSink(nil)
-        scheduleReconnect()
+        dropConnection()
+    }
+
+    /// Ends the connection and connects again: at once when a process waits for a connection, else after
+    /// the delay.
+    private func dropConnection() {
+        let asked = peer.hasRequests
+        disconnect()
+
+        if asked, let domain {
+            connect(domain)
+        } else {
+            scheduleReconnect()
+        }
     }
 
     private func connectFailed(_ subject: StaticString, _ error: Error?) {
