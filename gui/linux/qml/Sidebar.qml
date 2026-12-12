@@ -390,12 +390,14 @@ Rectangle {
                         }
                     }
 
-                    // While the phone can't be reached: why, and Reconnect. The line above already says it
-                    // is not connected.
+                    // While the phone can't be reached, or Link to Windows is turned off on it: why or what
+                    // to do, and Reconnect. The line above already names the state. The turned-off state
+                    // ends only with the phone's reply to a request this computer sends, which Reconnect
+                    // sends at once.
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.topMargin: 4
-                        visible: sidebar.phoneKnown && !sidebar.connected && !EngineBridge.featuresDisabled
+                        visible: sidebar.phoneKnown && (EngineBridge.featuresDisabled || !sidebar.connected)
                         implicitHeight: noticeRow.implicitHeight + 16
                         radius: Theme.moduleRadius
                         color: Theme.sidebarModule
@@ -411,7 +413,9 @@ Rectangle {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: sidebar.connection.failure || L10n.t("Your phone can't be reached right now.")
+                                text: EngineBridge.featuresDisabled
+                                    ? L10n.t("Turn on Link to Windows on your phone, then reconnect.")
+                                    : sidebar.connection.failure || L10n.t("Your phone can't be reached right now.")
                                 color: Theme.secondaryText
                                 font.pixelSize: Theme.subheadSize
                                 wrapMode: Text.Wrap

@@ -52,7 +52,7 @@ struct PhoneArea: View {
     }
 
     private var showsConnectionNotice: Bool {
-        controller.phone != nil && !controller.connected && !controller.allFeaturesDisabled
+        controller.phone != nil && (controller.allFeaturesDisabled || !controller.connected)
     }
 
     /// Sends the dropped files from the send window, which shows the progress and the outcome.
@@ -221,14 +221,24 @@ private struct ConnectionLine: View {
     }
 }
 
-/// While the phone cannot be reached: the reason, and Reconnect. The header already says it is not
-/// connected, so this row gives only the reason.
+/// While the phone cannot be reached, or Link to Windows is turned off on it: the reason or what to
+/// do, and Reconnect. The header already names the state, so this row gives only that. The
+/// turned-off state ends only with the phone's reply to a request this Mac sends, which Reconnect
+/// sends at once.
 private struct ConnectionNotice: View {
     @Environment(EngineController.self) private var controller
 
+    private var text: String {
+        if controller.allFeaturesDisabled {
+            String(localized: "Turn on Link to Windows on your phone, then reconnect.")
+        } else {
+            controller.connectFailure ?? String(localized: "Your phone can't be reached right now.")
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            Text(controller.connectFailure ?? String(localized: "Your phone can't be reached right now."))
+            Text(text)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
