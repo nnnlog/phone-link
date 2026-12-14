@@ -6,6 +6,7 @@
 //! | [`caps`] | gating (`MessagingCapabilities`, the predicates, the value before any report) |
 //! | [`parse`] | metadata and item messages, error handling (validation before any change) |
 //! | [`store`] | the local state the protocol depends on, delta computation, sync anchors (the app's own store) |
+//! | `address` | the normalised form of an address and the region it is taken with |
 //! | `exchange` | the exchange model, delta computation, the metadata response, item processing and response, sync anchors, participants |
 //! | `connect` | the contribution to the connect message |
 //! | `outbound` | the keys common to every `/chat/v1` request, the sync request, the media download request, mark conversation as read, the messages permission request |
@@ -30,6 +31,7 @@ pub mod parse;
 pub mod store;
 pub mod views;
 
+mod address;
 mod connect;
 mod exchange;
 mod notify;

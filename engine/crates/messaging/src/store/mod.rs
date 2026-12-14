@@ -21,12 +21,10 @@ pub use anchors::{AnchorRow, anchors};
 pub use anchors::{complete_anchors, current_anchor, is_up_to_date, set_expected_anchor};
 pub use attributes::{ConversationAttr, conversation_attr, set_conversation_attr};
 pub use conversation_views::{
-    ConversationCounts, LatestMessage, LatestTable, all_conversations, all_rcs_conversations, conversation,
-    conversation_counts, last_message_subscription, latest_message, mark_read_on_pc, rcs_conversation,
-    rcs_conversations_for, unified_thread_of_rcs,
+    ConversationCounts, LatestMessage, LatestTable, StoredConversation, StoredRcsConversation, all_conversations,
+    all_rcs_conversations, conversation, conversation_counts, last_message_subscription, latest_message,
+    mark_read_on_pc, rcs_conversation, rcs_conversations_for, unified_thread_of_rcs,
 };
-#[cfg(feature = "test-support")]
-pub use conversation_views::{StoredConversation, StoredRcsConversation};
 pub use delta::{Table, delete_rows, delta, mark_phone_read_except};
 pub use message_views::{
     ShownMms, ShownPart, ShownRcsFile, StoredRcsChat, StoredSms, mms_by_id, mms_part, mms_part_bytes, rcs_chats_in,

@@ -22,6 +22,7 @@ use phonelink_core::types::DcgClient;
 use phonelink_features::shared::db::StoreError;
 use phonelink_features::shared::phone_number;
 
+use super::address::{normalization_region, normalize};
 use super::caps::Predicates;
 use super::consts::{CONTENT_TYPE, GOOGLE_RCS_SUFFIX, anchor, key, mailbox};
 use super::notify;
@@ -580,23 +581,9 @@ fn valid_participant(address: &str) -> bool {
     !address.is_empty() && !address.to_ascii_lowercase().ends_with(GOOGLE_RCS_SUFFIX)
 }
 
-/// The E.164 form of `address` with `region`; an address that does not parse is kept unchanged.
-fn normalize(address: &str, region: Option<&str>) -> String {
-    phone_number::to_e164(address, region).unwrap_or_else(|| address.to_string())
-}
-
 /// The message's subscription, else the default-for-SMS one (lowest id first).
 fn subscription_for(subscriptions: &[SubscriptionRow], id: i64) -> Option<&SubscriptionRow> {
     subscriptions.iter().find(|s| s.id == id).or_else(|| subscriptions.iter().find(|s| s.is_default_sms))
-}
-
-/// The normalisation region of a message: its subscription's `countryIsos` entry when non-empty,
-/// else the phone's country.
-fn message_region<'a>(sub: Option<&'a SubscriptionRow>, phone_country: Option<&'a str>) -> Option<&'a str> {
-    match sub {
-        Some(s) if !s.country_iso.is_empty() => Some(s.country_iso.as_str()),
-        _ => phone_country,
-    }
 }
 
 /// Newest first; on equal timestamps the later row first.
@@ -625,7 +612,7 @@ fn sms_participants(
             continue;
         }
 
-        let region = message_region(subscription_for(subscriptions, r.subscription_id), phone_country);
+        let region = normalization_region(subscription_for(subscriptions, r.subscription_id), phone_country);
         let normalized = normalize(address, region);
         if seen.entry(r.thread_id).or_default().insert(normalized.clone()) {
             out.push((r.thread_id, address.clone(), normalized));
@@ -659,7 +646,7 @@ fn mms_participants(
 
         let recipients = store::conversation(tx, r.thread_id)?.map(|c| c.recipients).unwrap_or_default();
         let sub = subscription_for(subscriptions, r.subscription_id);
-        let region = message_region(sub, phone_country);
+        let region = normalization_region(sub, phone_country);
 
         let mut list: Vec<(String, String)> = Vec::new();
         if r.mailbox == mailbox::INBOX && valid_participant(&r.from_address) {

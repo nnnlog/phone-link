@@ -5,15 +5,20 @@
 //! pending sends — those to a new conversation with the addresses they went to — what the
 //! new-message composer allows, and the up-to-date state of the sync anchors.
 //!
-//! Names come from the contacts lookup (the address when none).
+//! A conversation shows its participants when any is stored for its thread, else its recipient
+//! addresses. Names come from the contacts lookup (the address when none).
 //!
 //! The views leave part bytes in the store: a message lists its parts with whether they have bytes,
 //! and [`Messaging::part_bytes`] reads one part's.
 
+use std::collections::HashSet;
+
 use rusqlite::Connection;
 
 use phonelink_core::types::DcgClient;
+use phonelink_features::shared::phone_number;
 
+use super::address::{normalization_region, normalize};
 use super::consts::{NONE_ID, mailbox, rcs_conversation_type, rcs_message_type};
 use super::edge::FileFamily;
 use super::outbound::PartRef;
@@ -50,7 +55,10 @@ pub struct ConversationView {
     /// The SMS/MMS thread id, or for a conversation that exists only as RCS its RCS conversation's
     /// fallback id.
     pub thread_id: i64,
+    /// The people it shows: its participants when any is stored for its thread, else its recipient
+    /// addresses; one entry per number.
     pub recipients: Vec<Recipient>,
+    /// It shows more than one person.
     pub is_group: bool,
     /// Unix ms of the latest inbox or sent message.
     pub latest_ms: i64,
@@ -219,22 +227,49 @@ pub(super) fn part_state_of(c: &Connection, inner: &Inner, part: PartRef) -> rus
 
 /// What sending needs to know about a shown conversation.
 pub(super) struct ConversationShape {
-    pub recipient_count: usize,
+    /// How many people it shows.
+    pub people_count: usize,
     pub rcs_type: Option<i32>,
 }
 
-pub(super) fn conversation_shape(c: &Connection, thread_id: i64) -> rusqlite::Result<Option<ConversationShape>> {
+/// The shape of the conversation shown under `thread_id`; `region` is the one its people's
+/// addresses are normalised with.
+pub(super) fn conversation_shape(
+    c: &Connection,
+    thread_id: i64,
+    region: Option<&str>,
+) -> rusqlite::Result<Option<ConversationShape>> {
     let sms = store::conversation(c, thread_id)?;
     let rcs = store::rcs_conversations_for(c, thread_id)?;
     if sms.is_none() && rcs.is_empty() {
         return Ok(None);
     }
 
-    let recipients = match &sms {
-        Some(s) => s.recipients.len(),
-        None => rcs.first().map_or(0, |r| r.recipients.len()),
+    let people = shown_people(c, thread_id, sms.as_ref(), &rcs, region)?;
+    Ok(Some(ConversationShape { people_count: people.len(), rcs_type: rcs.first().map(|r| r.conversation_type) }))
+}
+
+/// The addresses of the people the conversation under thread `t` shows.
+///
+/// Its participants by their sent form when any is stored, else the recipients of the RCS
+/// conversation merged into it, else the SMS/MMS conversation's. Addresses with the same normalised
+/// form under `region` are one person, the first kept.
+fn shown_people(
+    c: &Connection,
+    t: i64,
+    sms: Option<&store::StoredConversation>,
+    rcs: &[store::StoredRcsConversation],
+    region: Option<&str>,
+) -> rusqlite::Result<Vec<String>> {
+    let participants = store::participants(c, t)?;
+    let addresses: Vec<String> = if participants.is_empty() {
+        rcs.first().map(|r| &r.recipients).or(sms.map(|s| &s.recipients)).cloned().unwrap_or_default()
+    } else {
+        participants.into_iter().map(|(address, _)| address).collect()
     };
-    Ok(Some(ConversationShape { recipient_count: recipients, rcs_type: rcs.first().map(|r| r.conversation_type) }))
+
+    let mut seen = HashSet::new();
+    Ok(addresses.into_iter().filter(|a| seen.insert(normalize(a, region))).collect())
 }
 
 /// The country of subscription `id` when it names one (the contact lookup's region).
@@ -319,7 +354,8 @@ impl Inner {
 /// One conversation as the store holds it, before it is shown.
 struct ConversationRow {
     thread_id: i64,
-    recipients: Vec<String>,
+    /// The addresses of the people it shows.
+    people: Vec<String>,
     rcs_type: Option<i32>,
     counts: store::ConversationCounts,
     attr: store::ConversationAttr,
@@ -329,7 +365,7 @@ struct ConversationRow {
 }
 
 /// Every conversation's row: the SMS/MMS threads, then the fallback ids of RCS-only conversations.
-fn conversation_rows(c: &Connection) -> rusqlite::Result<Vec<ConversationRow>> {
+fn conversation_rows(c: &Connection, phone_country: Option<&str>) -> rusqlite::Result<Vec<ConversationRow>> {
     let subscriptions = store::subscriptions(c)?;
     let mut threads: Vec<i64> = store::all_conversations(c)?.into_iter().map(|s| s.thread_id).collect();
 
@@ -341,23 +377,26 @@ fn conversation_rows(c: &Connection) -> rusqlite::Result<Vec<ConversationRow>> {
 
     let mut out = Vec::new();
     for t in threads {
-        out.push(conversation_row(c, t, &subscriptions)?);
+        out.push(conversation_row(c, t, &subscriptions, phone_country)?);
     }
     Ok(out)
 }
 
 /// The row of the conversation shown under thread `t`.
-fn conversation_row(c: &Connection, t: i64, subscriptions: &[SubscriptionRow]) -> rusqlite::Result<ConversationRow> {
+fn conversation_row(
+    c: &Connection,
+    t: i64,
+    subscriptions: &[SubscriptionRow],
+    phone_country: Option<&str>,
+) -> rusqlite::Result<ConversationRow> {
     let sms = store::conversation(c, t)?;
     let rcs = store::rcs_conversations_for(c, t)?;
     let counts = store::conversation_counts(c, t)?;
     let attr = store::conversation_attr(c, t)?;
     let subscription = send::active_subscription(c, Some(t), subscriptions)?;
 
-    let recipients = match &sms {
-        Some(s) => s.recipients.clone(),
-        None => rcs.first().map(|r| r.recipients.clone()).unwrap_or_default(),
-    };
+    let region = normalization_region(subscription.as_ref(), phone_country);
+    let people = shown_people(c, t, sms.as_ref(), &rcs, region)?;
 
     let latest = store::latest_message(c, t)?;
     let latest_parts = match &latest {
@@ -367,7 +406,7 @@ fn conversation_row(c: &Connection, t: i64, subscriptions: &[SubscriptionRow]) -
 
     Ok(ConversationRow {
         thread_id: t,
-        recipients,
+        people,
         rcs_type: rcs.first().map(|r| r.conversation_type),
         counts,
         attr,
@@ -436,18 +475,18 @@ impl Inner {
         send_mms: bool,
         row: ConversationRow,
     ) -> ConversationView {
-        let ConversationRow { thread_id, recipients, rcs_type, counts, attr, subscription, latest, latest_parts } = row;
+        let ConversationRow { thread_id, people, rcs_type, counts, attr, subscription, latest, latest_parts } = row;
 
         let limits = CarrierLimits::of(subscription.as_ref());
-        let is_group = recipients.len() > 1;
+        let is_group = people.len() > 1;
         let group_mms_ok = !is_group || subscription.as_ref().is_none_or(|s| s.is_group_mms_enabled);
         let rcs_ok = rcs_reply_allowed(rcs_type, p, subscription.as_ref());
-        let within_limit = limits.max_recipients.is_none_or(|max| recipients.len() <= max as usize);
+        let within_limit = limits.max_recipients.is_none_or(|max| people.len() <= max as usize);
         let region = subscription.as_ref().map(|s| s.country_iso.clone()).filter(|c| !c.is_empty());
 
         ConversationView {
             thread_id,
-            recipients: recipients.iter().map(|a| self.recipient(phone, a, region.as_deref())).collect(),
+            recipients: people.iter().map(|a| self.recipient(phone, a, region.as_deref())).collect(),
             is_group,
             latest_ms: counts.latest_ms,
             pc_unread: counts.pc_unread,
@@ -455,7 +494,7 @@ impl Inner {
             muted: attr.muted,
             hidden: attr.hidden,
             rcs_type,
-            can_reply: !recipients.is_empty() && group_mms_ok && rcs_ok && within_limit,
+            can_reply: !people.is_empty() && group_mms_ok && rcs_ok && within_limit,
             attachments_allowed: subscription.as_ref().is_none_or(|s| s.is_mms_enabled) && send_mms,
             active_subscription: subscription.as_ref().map_or(NONE_ID, |s| s.id),
             max_text_length: limits.max_text_length,
@@ -601,7 +640,8 @@ impl Messaging {
         let p = inner.predicates(&phone, &record)?;
         let db = inner.db(&phone)?;
         let state = db.read(store::phone_state)?;
-        let rows = db.read(conversation_rows)?;
+        let phone_country = phone_number::phone_country(&record, inner.host.region_code().as_deref());
+        let rows = db.read(|c| conversation_rows(c, phone_country.as_deref()))?;
 
         let mut views: Vec<ConversationView> =
             rows.into_iter().map(|row| inner.conversation_view(&phone, &p, state.settings.send_mms, row)).collect();

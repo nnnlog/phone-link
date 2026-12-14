@@ -84,7 +84,10 @@ impl From<&ConversationPreview> for ConversationPreviewLine {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Conversation {
     pub thread_id: i64,
+    /// The people it shows: its participants when any is stored for its thread, else its recipient
+    /// addresses; one entry per number.
     pub recipients: Vec<MessageContact>,
+    /// It shows more than one person.
     pub is_group: bool,
     /// Unix ms of the latest message.
     pub latest_ms: i64,

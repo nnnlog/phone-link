@@ -32,7 +32,9 @@ use tracing::{debug, info, warn};
 use phonelink_app::{AppLayer, AppOutcome, AppRequest};
 use phonelink_core::codec::valueset::{Value, ValueSet};
 use phonelink_core::types::{DcgClient, new_guid_lower};
+use phonelink_features::shared::phone_number;
 
+use super::address::normalization_region;
 use super::caps::Predicates;
 use super::consts::{GOOGLE_RCS_SUFFIX, MAX_ATTACHMENTS, NONE_ID, carrier, key, rcs_conversation_type, request_type};
 use super::edge::FileFamily;
@@ -408,18 +410,25 @@ impl Messaging {
         let state = db.read(store::phone_state)?;
         let subscriptions = db.read(store::subscriptions)?;
 
-        let (thread_id, entered, recipient_count, rcs_group) = match &target {
-            SendTarget::Conversation { thread_id } => {
-                let view = db.read(|c| super::views::conversation_shape(c, *thread_id))?;
-                let Some(shape) = view else { return Err(MessagingError::UnknownConversation(*thread_id)) };
-                (*thread_id, Vec::new(), shape.recipient_count, shape.rcs_type)
-            }
-            SendTarget::NewConversation { recipients } => (NONE_ID, recipients.clone(), recipients.len(), None),
+        let (thread_id, entered) = match &target {
+            SendTarget::Conversation { thread_id } => (*thread_id, Vec::new()),
+            SendTarget::NewConversation { recipients } => (NONE_ID, recipients.clone()),
         };
 
         let thread = (thread_id != NONE_ID).then_some(thread_id);
         let subscription = db.read(|c| active_subscription(c, thread, &subscriptions))?;
         let limits = CarrierLimits::of(subscription.as_ref());
+
+        let (recipient_count, rcs_group) = match &target {
+            SendTarget::Conversation { thread_id } => {
+                let phone_country = phone_number::phone_country(&record, inner.host.region_code().as_deref());
+                let region = normalization_region(subscription.as_ref(), phone_country.as_deref());
+                let shape = db.read(|c| super::views::conversation_shape(c, *thread_id, region))?;
+                let Some(shape) = shape else { return Err(MessagingError::UnknownConversation(*thread_id)) };
+                (shape.people_count, shape.rcs_type)
+            }
+            SendTarget::NewConversation { recipients } => (recipients.len(), None),
+        };
 
         // Rule 9: the composer gates.
         if recipient_count == 0 {

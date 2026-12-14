@@ -795,6 +795,83 @@ async fn participants_from_sms_mms_and_rcs_conversations() {
     );
 }
 
+/// The addresses the conversation under `thread` shows, and whether it is a group.
+fn shown_people(wd: &World, thread: i64) -> (Vec<String>, bool) {
+    let listed = wd.m.conversations().unwrap();
+    let c = listed.iter().find(|c| c.thread_id == thread).expect("the conversation is listed");
+    (c.recipients.iter().map(|r| r.address.clone()).collect(), c.is_group)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_google_rcs_group_shows_its_participants_once_a_message_stores_them() {
+    let wd = world();
+    report_caps(&wd, 0x20).await;
+    let mut own = Sub::new(1, "us");
+    own.number = "+19705550100".into();
+
+    // The conversation alone has one recipient, the group's address.
+    let item = ValueSet::new()
+        .with("syncID", "c")
+        .with("subscriptions", subscriptions_object(&[own]))
+        .with_all(conversations(&[(7, &["group@rcs.google.com"])]));
+    push(&wd.h, item_msg(item)).await;
+
+    assert_eq!(shown_people(&wd, 7), (vec!["group@rcs.google.com".to_string()], false), "no participant yet");
+
+    // A message from one member to this phone and another member stores both members.
+    let mms = Mms {
+        id: 30,
+        thread: 7,
+        date: NOW_MS,
+        from: "+19705550111".into(),
+        to: "+19705550100,+19705550122".into(),
+        mailbox: 1,
+        read: true,
+        sub: 1,
+    };
+    push(&wd.h, item_msg(ValueSet::new().with("syncID", "m").with("mmsMessages", mms_object(&[mms], true)))).await;
+
+    assert_eq!(
+        shown_people(&wd, 7),
+        (vec!["+19705550111".to_string(), "+19705550122".to_string()], true),
+        "the members, not the group's address"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_number_stored_in_two_forms_is_one_person() {
+    let wd = world();
+    report_caps(&wd, 0x20 | 0x4).await;
+
+    // An RCS conversation under the thread's own id stores its recipient as received; an SMS of
+    // the thread then stores the same number in E.164.
+    let item = ValueSet::new()
+        .with("syncID", "r")
+        .with("subscriptions", subscriptions_object(&[Sub::new(1, "kr")]))
+        .with_all(rcs_conversations(&[(7, 7, 1, &["01011112222"])]));
+    push(&wd.h, item_msg(item)).await;
+    let sms = sms_object(&[Sms::inbox(1, 7, "010-1111-2222", "a")]);
+    push(&wd.h, item_msg(ValueSet::new().with("syncID", "s").with("smsMessages", sms))).await;
+
+    assert_eq!(shown_people(&wd, 7), (vec!["01011112222".to_string()], false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_participants_a_merged_rcs_conversation_gives_the_people() {
+    let wd = world();
+    report_caps(&wd, 0x4).await; // RcsSend (and RcsReceive), no Participants
+
+    let item = ValueSet::new().with("syncID", "c").with_all(conversations(&[(5, &["+15550100"])]));
+    push(&wd.h, item_msg(item)).await;
+
+    assert_eq!(shown_people(&wd, 5), (vec!["+15550100".to_string()], false), "the SMS/MMS conversation alone");
+
+    let item = ValueSet::new().with("syncID", "r").with_all(rcs_conversations(&[(9, 5, 1, &["+15550199"])]));
+    push(&wd.h, item_msg(item)).await;
+
+    assert_eq!(shown_people(&wd, 5), (vec!["+15550199".to_string()], false), "the RCS conversation merged into it");
+}
+
 #[tokio::test(start_paused = true)]
 async fn data_survives_a_restart_and_the_later_run_defaults_to_rcs_receive() {
     let dir = tempfile::tempdir().unwrap();

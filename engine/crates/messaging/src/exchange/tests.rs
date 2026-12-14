@@ -21,8 +21,8 @@ fn participant_rules() {
         SubscriptionRow { id: 1, country_iso: String::new(), is_default_sms: false, ..Default::default() },
         SubscriptionRow { id: 2, country_iso: "kr".into(), is_default_sms: true, ..Default::default() },
     ];
-    assert_eq!(message_region(subscription_for(&subs, 1), Some("US")), Some("US"), "empty ISO: the phone's");
-    assert_eq!(message_region(subscription_for(&subs, 7), Some("US")), Some("kr"), "unknown: default SMS");
+    assert_eq!(normalization_region(subscription_for(&subs, 1), Some("US")), Some("US"), "empty ISO: the phone's");
+    assert_eq!(normalization_region(subscription_for(&subs, 7), Some("US")), Some("kr"), "unknown: default SMS");
 
     assert_eq!(normalize("010-1234-5678", Some("kr")), "+821012345678");
     assert_eq!(normalize("not a number", Some("kr")), "not a number");
