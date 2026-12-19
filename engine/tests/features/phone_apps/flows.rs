@@ -11,13 +11,17 @@ use phonelink_engine::codec::valueset::{self, Value, ValueSet};
 use phonelink_engine::features::phone_apps::edge::testing::RecordingAppsHost;
 use phonelink_engine::features::phone_apps::{PhoneApps, PhoneAppsError};
 use phonelink_engine::features::shared::launch_gates;
+use phonelink_engine::flags::testing::serve;
 use phonelink_engine::types::TransportMessage;
+use serde_json::json;
 
 use crate::support::app_world::{ASYNC_TRUST_CUSTOM_DATA, Harness, phone, phone_content, response_with, trace};
 use crate::support::feature_world::{FeatureWorld, feature_world};
 
 /// The remoting capabilities of a phone with recent apps.
 const RECENT: i32 = 0x1 | 0x2 | 0x800;
+/// The remote flag of the Office desktop-URI rewrite (on at `3500`).
+const OFFICE_REWRITE: &str = "AAOWC53";
 
 struct World {
     h: Harness,
@@ -360,10 +364,10 @@ async fn recent_entries_need_their_app_and_replace_the_list_with_actions() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_office_rewrite_turns_document_urls_into_office_uris_when_on() {
+async fn the_office_rewrite_turns_document_urls_into_office_uris_while_its_flag_is_served_on() {
     let rewritten = "ms-word:ofv|u|https://d/x.docx";
-    let config = PhoneAppsConfig { office_desktop_uri_rewrite: true, ..PhoneAppsConfig::default() };
-    let w = world_with(config, RecordingAppsHost::opening(&[rewritten]));
+    let w = world_with(PhoneAppsConfig::default(), RecordingAppsHost::opening(&[rewritten]));
+    serve(w.h.app.flags(), [(OFFICE_REWRITE, json!(3500))]);
     w.set_remoting(RECENT);
     push(&w, &[app(1, "com.microsoft.office.officehubrow", "Office", 1)]).await;
 
@@ -380,11 +384,17 @@ async fn the_office_rewrite_turns_document_urls_into_office_uris_when_on() {
     assert_eq!(r[1].desktop_uri, None);
     assert_eq!(w.host.queries(), [rewritten], "only the rewritten URI is checked");
 
+    // Any other value is off: the document URL is dropped.
+    serve(w.h.app.flags(), [(OFFICE_REWRITE, json!(3501))]);
+    let mut e = entry(12, "com.microsoft.office.officehubrow", 0);
+    e.desktop = "https://d/x.docx";
+    w.send(phone_content("phoneApps", recent(&[e], None))).await;
+    let r = w.apps.recent().unwrap();
+    assert_eq!(r.iter().find(|e| e.recent_id == 12).expect("entry 12").desktop_uri, None);
+
     // A URI no installed application opens is dropped.
-    let w = world_with(
-        PhoneAppsConfig { office_desktop_uri_rewrite: true, ..PhoneAppsConfig::default() },
-        RecordingAppsHost::new(),
-    );
+    let w = world_with(PhoneAppsConfig::default(), RecordingAppsHost::new());
+    serve(w.h.app.flags(), [(OFFICE_REWRITE, json!(3500))]);
     w.set_remoting(RECENT);
     push(&w, &[app(1, "com.microsoft.office.officehubrow", "Office", 1)]).await;
 

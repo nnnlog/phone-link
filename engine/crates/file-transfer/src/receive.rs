@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use async_trait::async_trait;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use super::send::SendError;
 use super::wire::{self, Control, FileEntry, ReceiveRequest, scenario};
@@ -239,7 +239,6 @@ impl Inner {
 
     async fn run_receive(self: Arc<Self>, peer: PeerDevice) {
         let phone = peer.client.clone();
-        self.show_folder_setting(&phone);
 
         // One trace for the receive: the handle request, the channel and its manifest; Phone Link on
         // Windows names nothing in it.
@@ -263,15 +262,6 @@ impl Inner {
             tokio::time::sleep(delay).await;
             channel.close();
         });
-    }
-
-    /// Makes the folder setting visible for `phone`.
-    fn show_folder_setting(&self, phone: &DcgClient) {
-        match self.update(phone, |d| d.show_folder_setting = true) {
-            Ok(true) => self.changed(phone),
-            Ok(false) => {}
-            Err(e) => error!(%phone, error = %e, "folder-setting visibility not stored; the setting stays hidden"),
-        }
     }
 
     /// The context handle, then the receive channel over it.

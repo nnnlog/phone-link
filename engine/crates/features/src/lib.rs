@@ -1,6 +1,6 @@
 //! What the Phone Link engine's features share: the environment a feature is installed with
 //! ([`FeatureEnv`]), the feature errors, the traits one feature implements for another
-//! ([`ContactDirectory`], [`NewPhotoGate`], [`PhoneAppDirectory`], [`MessagingAlerts`]), and
+//! ([`ContactDirectory`], [`PhoneAppDirectory`], [`MessagingAlerts`]), and
 //! [`shared`]: the per-phone stores, the system-notification edge, the account's phones, the
 //! per-phone switch and the other pieces several features use.
 
@@ -119,12 +119,6 @@ pub struct PhoneAppInfo {
     pub name: String,
     /// The stored icon bytes (the phone sends PNG); `None` when it sent none.
     pub icon: Option<Vec<u8>>,
-}
-
-/// Whether another feature's new-photo notifications cover a phone; photos then posts none for it.
-pub trait NewPhotoGate: Send + Sync {
-    /// `true`: `phone`'s new photos are notified elsewhere.
-    fn covered(&self, phone: &DcgClient) -> bool;
 }
 
 /// What other features read from the phone apps: the name and icon of a package's app.

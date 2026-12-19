@@ -568,6 +568,9 @@ pub enum WakeStatus {
     IncompatibleRegionError,
     LtwDisabled,
     WakeBrokenCircuitError,
+    /// The Dispatcher call ended by its resilience policy's timeout: a failure the connection retries
+    /// after its back-off, keeping the wake TTL.
+    RequestTimeout,
 }
 
 /// How a hub open ended: its status and, for a failure, the text of what failed, which the code

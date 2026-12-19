@@ -1,10 +1,10 @@
 //! Each window's channel set: binding, opening and its messages.
 
-use super::{Inner, Scoped, merged, send_on};
+use super::{Inner, Out, Scoped, merged, send_on};
 use crate::errors::{code, phone_error_code};
 use crate::input::InputSink;
 use crate::machine::{Details, SessionCommand, WindowState};
-use crate::session::{Bound, ChannelSet, Grouped, NO_RECENT_TASK, Session};
+use crate::session::{BackState, Bound, ChannelSet, Grouped, NO_RECENT_TASK, Session};
 use crate::wire::{Body, DisconnectingReason, PHONE_SCREEN_PACKAGE, scope};
 use crate::{ScreenMirroringEvent, wire};
 use phonelink_core::sync::MutexExt;
@@ -334,10 +334,12 @@ impl Inner {
         }
     }
 
-    /// `secureContentChanged`: the window shows secure content when the configuration enables it.
+    /// `secureContentChanged`: the window shows secure content while its remote flag is on.
     fn on_secure_content_changed(&self, id: &str, body: &Body) {
         match body.bool("isSecureContent") {
-            Ok(true) if self.config.secure_content => self.session_command(id, SessionCommand::SecureContent, None),
+            Ok(true) if self.env.edges.flags.bool(&wire::flag::SECURE_CONTENT) => {
+                self.session_command(id, SessionCommand::SecureContent, None)
+            }
             Ok(secure) => debug!(is_secure = secure, "secure content changed"),
             Err(e) => warn!(error = %e, "malformed secureContentChanged; dropped"),
         }
@@ -381,14 +383,33 @@ impl Inner {
         let (message, state, pending_move) = {
             let mut st = self.state.lock_or_panic();
             let Some(s) = st.sessions.get_mut(id) else { return };
-            // The window no longer continues a recent task.
+            // The window no longer continues a recent task, and a Back mark not yet committed goes.
             s.transfer_task_id = None;
+            if s.back == BackState::ClosedByBack {
+                s.back = BackState::None;
+            }
             (s.bound.as_ref().map(|b| b.message.clone()), s.machine.state, s.move_to_virtual_display.is_some())
         };
 
         let ack = |m: &Option<Arc<MessageChannel>>| {
             send_on(m, scope::DISCONNECTING_RESULT, &wire::disconnecting_result(&tx));
         };
+
+        // Back: acknowledged first, then the window is marked and closed.
+        if reason == DisconnectingReason::ClosedByBack {
+            ack(&message);
+            let mut out = Out::default();
+            {
+                let mut st = self.state.lock_or_panic();
+                if let Some(s) = st.sessions.get_mut(id) {
+                    s.back = BackState::ClosedByBack;
+                }
+                let closed = Details::Closed { reason: None };
+                Self::apply_session(&mut st, id, SessionCommand::PeerConnectionClosed, Some(closed), &mut out);
+            }
+            self.flush(out);
+            return;
+        }
 
         let Some((command, details)) = disconnecting_change(reason, self.all_features_disabled()) else {
             ack(&message);
@@ -406,7 +427,8 @@ impl Inner {
 }
 
 /// The state change the phone's `disconnecting` of `reason` gives a window, `None` for a reason that
-/// closes it; `all_features_disabled` is whether the phone reports all its features disabled.
+/// closes it; `all_features_disabled` is whether the phone reports all its features disabled. For
+/// `ClosedByBack` the window is also marked as left behind by Back.
 pub(super) fn disconnecting_change(
     reason: DisconnectingReason,
     all_features_disabled: bool,
@@ -425,4 +447,44 @@ pub(super) fn disconnecting_change(
         }
         _ => (SessionCommand::PeerConnectionClosed, closed),
     })
+}
+
+impl Inner {
+    /// The phone's Back left a window of `package` behind and the phone opened the app again: with
+    /// exactly two windows of the package, both opened by the phone and shown, one closed by Back and
+    /// Closed, the other Connected, the closed one's mark is committed and it closes as the phone
+    /// closed it. Never for the phone screen.
+    pub(super) fn close_back_takeover(&self, package: &str) {
+        if package == PHONE_SCREEN_PACKAGE {
+            return;
+        }
+
+        let left_behind = {
+            let mut st = self.state.lock_or_panic();
+            let id = {
+                let pair: Vec<&Session> = st.sessions.values().filter(|s| s.package == package).collect();
+                let [a, b] = pair.as_slice() else { return };
+                if [a, b].iter().any(|s| s.pc_initiated || !s.window_ready) {
+                    return;
+                }
+
+                let left = |s: &Session| s.back == BackState::ClosedByBack && s.machine.state == WindowState::Closed;
+                let connected = |s: &Session| s.machine.state == WindowState::Connected;
+                if left(a) && connected(b) {
+                    a.id.clone()
+                } else if left(b) && connected(a) {
+                    b.id.clone()
+                } else {
+                    return;
+                }
+            };
+            if let Some(s) = st.sessions.get_mut(&id) {
+                s.back = BackState::Committed;
+            }
+            id
+        };
+
+        info!(session = %left_behind, "window the phone's Back left behind closed");
+        let _ = self.close_session(&left_behind);
+    }
 }

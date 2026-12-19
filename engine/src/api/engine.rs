@@ -41,6 +41,8 @@ use crate::features::remote_control::PcPowerControl;
 use crate::features::screen_mirroring::MirrorPresenter;
 use crate::features::wallpaper::PcWallpaperSource;
 use crate::features::{FeatureEdges, NotificationResponse, StoreLocation, SystemNotifier};
+use crate::flags::Flags;
+use crate::remote_config::{RefreshTask, RemoteConfig};
 use crate::sync::MutexExt;
 use crate::tap::{TAP_DIR_VAR, tap_from_env};
 
@@ -70,6 +72,8 @@ pub struct Engine {
     /// The app's foreground state as last reported; a core applies it when it starts.
     foreground: AtomicBool,
     core: Mutex<Option<Arc<EngineCore>>>,
+    /// The remote configuration's refresh, started by the first start.
+    remote_config: Mutex<Option<RefreshTask>>,
     /// Web sign-ins awaiting the UI's answer (empty unless `edges.web_sign_in` is the event-driven
     /// one built by the `uniffi` constructor).
     web_sign_in_pending: Arc<WebSignInPending>,
@@ -101,6 +105,7 @@ impl Engine {
             events,
             foreground: AtomicBool::new(false),
             core: Mutex::new(None),
+            remote_config: Mutex::new(None),
             web_sign_in_pending,
         })
     }
@@ -118,8 +123,16 @@ impl Engine {
     ) -> Arc<Self> {
         let pending = Arc::new(WebSignInPending::new());
         let web_sign_in = Arc::new(EventWebSignIn::new(events.clone(), pending.clone()));
-        let edges =
-            Edges { store, lock, host, reachability, clock: Arc::new(SystemClock), web_sign_in, token_transport: None };
+        let edges = Edges {
+            store,
+            lock,
+            host,
+            reachability,
+            clock: Arc::new(SystemClock),
+            web_sign_in,
+            token_transport: None,
+            flags: Flags::default(),
+        };
 
         Self::with_config_pending(EngineConfig::production(), edges, feature_edges, events, pending)
     }
@@ -131,6 +144,17 @@ impl Engine {
 
     fn core(&self) -> Result<Arc<EngineCore>, EngineError> {
         self.current_core().ok_or(EngineError::NotStarted)
+    }
+
+    /// Starts the remote configuration's refresh unless it runs: a fetch now, then one every refresh
+    /// interval.
+    fn start_remote_config(&self) -> Result<(), EngineError> {
+        let mut slot = self.remote_config.lock_or_recover();
+        if slot.is_none() {
+            let fetch = RemoteConfig::new(Arc::new(self.config.clone()), &self.edges).map_err(setup_err)?;
+            *slot = Some(fetch.spawn_refresh());
+        }
+        Ok(())
     }
 }
 
@@ -219,8 +243,11 @@ impl Engine {
     /// needs a rebuild — a feature install failed part-way, or the account was removed — is stopped
     /// and replaced by a new one first. The app's reported foreground state reaches the core while it
     /// starts and once more after: the App layer's start sends the activation connect when the app is
-    /// in the foreground, and a state reported later sends it then.
+    /// in the foreground, and a state reported later sends it then. The first start also starts the
+    /// remote configuration's refresh, which runs until the engine is dropped.
     pub async fn start(&self) -> Result<EngineStatus, EngineError> {
+        self.start_remote_config()?;
+
         let stale = {
             let mut slot = self.core.lock_or_recover();
             if slot.as_ref().is_some_and(|core| core.needs_rebuild()) { slot.take() } else { None }

@@ -184,8 +184,8 @@ async fn a_retry_after_past_the_total_timeout_ends_the_call_as_a_timeout() {
     let e = account_cert(&rest).await.unwrap_err();
     let took = started.elapsed();
 
-    assert!(matches!(e, RestError::Transport { cause: TransportCause::TimedOut, .. }), "{e:?}");
-    assert_eq!(e.status(), Some(ServiceRequestStatus::Cancelled));
+    assert!(matches!(e, RestError::Transport { cause: TransportCause::PolicyTimeout, .. }), "{e:?}");
+    assert_eq!(e.status(), Some(ServiceRequestStatus::RequestTimeout));
     assert!(took < Duration::from_secs(1), "ended by the total timeout, not after the wait: {took:?}");
     assert_eq!(h.dcg.count("GetAccountCert"), 1, "the retry never goes out");
 }
@@ -202,7 +202,7 @@ async fn no_reply_is_retried_and_then_classified() {
 
     let rest = rest_with(&h, Some(base), policy);
     let e = account_cert(&rest).await.unwrap_err();
-    assert!(matches!(e, RestError::Transport { cause: TransportCause::TimedOut, .. }), "{e:?}");
+    assert!(matches!(e, RestError::Transport { cause: TransportCause::PolicyTimeout, .. }), "{e:?}");
     assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 4, "4 attempts, each timed out");
 
     // A refused connection: 4 attempts, then InternetError.
@@ -283,7 +283,7 @@ async fn calls_over_the_concurrency_limit_are_refused() {
     assert!(matches!(e, RestError::Transport { .. }), "sent, then timed out: {e:?}");
 
     // The first call ends with its attempt timeout and frees its place.
-    assert!(matches!(first.await.unwrap(), Err(RestError::Transport { cause: TransportCause::TimedOut, .. })));
+    assert!(matches!(first.await.unwrap(), Err(RestError::Transport { cause: TransportCause::PolicyTimeout, .. })));
     assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 

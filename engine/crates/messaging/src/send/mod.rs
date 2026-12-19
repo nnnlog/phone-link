@@ -31,12 +31,15 @@ use tracing::{debug, info, warn};
 
 use phonelink_app::{AppLayer, AppOutcome, AppRequest};
 use phonelink_core::codec::valueset::{Value, ValueSet};
+use phonelink_core::flags::Flags;
 use phonelink_core::types::{DcgClient, new_guid_lower};
 use phonelink_features::shared::phone_number;
 
 use super::address::normalization_region;
 use super::caps::Predicates;
-use super::consts::{GOOGLE_RCS_SUFFIX, MAX_ATTACHMENTS, NONE_ID, carrier, key, rcs_conversation_type, request_type};
+use super::consts::{
+    GOOGLE_RCS_SUFFIX, MAX_ATTACHMENTS, NONE_ID, carrier, flag, key, rcs_conversation_type, request_type,
+};
 use super::edge::FileFamily;
 use super::outbound::chat_request;
 use super::parse::SubscriptionRow;
@@ -76,21 +79,35 @@ fn is_invalid_file_name_char(c: char) -> bool {
     (c as u32) < 0x20 || matches!(c, '"' | '<' | '>' | '|' | ':' | '*' | '?' | '\\' | '/')
 }
 
+/// Whether parts of `family` can be downloaded and sent: text and images always, audio, video,
+/// documents and contact cards as their remote flags evaluate, other files never.
+pub(super) fn family_supported(flags: &Flags, family: FileFamily) -> bool {
+    match family {
+        FileFamily::Text | FileFamily::Image => true,
+        FileFamily::VCard => flags.bool(&flag::VCARD_PARTS),
+        FileFamily::Audio => flags.bool(&flag::AUDIO_PARTS),
+        FileFamily::Video => flags.bool(&flag::VIDEO_PARTS),
+        FileFamily::Document => flags.bool(&flag::DOCUMENT_PARTS),
+        FileFamily::Other => false,
+    }
+}
+
 /// Rule 7: the name with invalid characters removed; without a name a base name by the content
 /// type's family followed by `-1`; then the content type's extension unless the name already ends
 /// with it (case-insensitively).
 pub(super) fn part_name(inner: &Inner, name: &str, content_type: &str) -> String {
     let mut out: String = name.chars().filter(|c| !is_invalid_file_name_char(*c)).collect();
     if name.is_empty() {
-        let cfg = &inner.config;
-        let base = match inner.edges.file_types.family(content_type.to_string()) {
+        let family = inner.edges.file_types.family(content_type.to_string());
+        let base = match family {
+            _ if !family_supported(&inner.flags, family) => "file",
             FileFamily::Image => "image",
-            FileFamily::Video if cfg.video_parts_enabled => "video",
-            FileFamily::Audio if cfg.audio_parts_enabled => "audio",
-            FileFamily::Document if cfg.document_parts_enabled => "document",
-            FileFamily::VCard if cfg.vcard_parts_enabled => "contact",
+            FileFamily::Video => "video",
+            FileFamily::Audio => "audio",
+            FileFamily::Document => "document",
+            FileFamily::VCard => "contact",
             FileFamily::Text => "text",
-            _ => "file",
+            FileFamily::Other => "file",
         };
         out = format!("{base}{NONE_ID}");
     }

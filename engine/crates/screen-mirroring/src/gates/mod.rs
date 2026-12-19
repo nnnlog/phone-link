@@ -94,6 +94,11 @@ impl PhoneValues {
         self.has(remoting::VIRTUAL_DEVICE_STREAMING_SUPPORTED)
     }
 
+    /// The phone supports free-form windows: it must acknowledge each `config`.
+    pub fn free_form_capable(&self) -> bool {
+        self.has(remoting::FREE_FORM_SUPPORTED)
+    }
+
     /// The phone accepts a mirroring connection.
     pub fn accepts_connection(&self) -> bool {
         self.remoting & (remoting::APPS_ON_WINDOWS_SUPPORTED | remoting::UNIFIED_STACK_SUPPORTED) != 0

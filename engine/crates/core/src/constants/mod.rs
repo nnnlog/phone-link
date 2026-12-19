@@ -53,7 +53,7 @@ pub const PROFILE_PL: Profile = Profile {
     client_type: "PL",
     msa_client_id: "8CF55838-E496-42C5-829B-F8D6945288F3",
     package_family: "Microsoft.YourPhone_8wekyb3d8bbwe",
-    package_version: "1.26101.119.0",
+    package_version: "1.26102.185.0",
     friendly_name: "Microsoft Your Phone",
 };
 
@@ -66,7 +66,7 @@ pub const PROFILE_WEA: Profile = Profile {
     client_type: "WEA",
     msa_client_id: "ca3b40e4-3001-4842-8f21-49c0045404f8",
     package_family: "MicrosoftWindows.CrossDevice_cw5n1h2txyewy",
-    package_version: "1.26101.77.0",
+    package_version: "1.26102.73.0",
     friendly_name: "CrossDevice",
 };
 
@@ -77,7 +77,7 @@ pub const LTW_CLIENT_ID: &str = "8ec4ef98-53cc-4d15-a43b-dc15ea21a974";
 pub const CLIENT_OS_NAME_WINDOWS: &str = "Windows";
 
 /// Phone Link's App-layer values, which the app sends inside App `ValueSet`s whatever its DCG profile.
-pub const APP_LAYER_APP_VERSION: &str = "1.26101.119.0";
+pub const APP_LAYER_APP_VERSION: &str = "1.26102.185.0";
 /// The `contractVersion` the engine sends in App `ValueSet`s.
 pub const APP_LAYER_CONTRACT_VERSION: f64 = 3.99;
 
@@ -253,6 +253,41 @@ pub mod lifetime {
     pub const PARTNER_KEY_CAP: Duration = Duration::from_secs(365 * DAY);
     /// Most trust relationships the store holds (100).
     pub const MAX_TRUST_RELATIONSHIPS: usize = 100;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Remote configuration
+// ------------------------------------------------------------------------------------------------
+
+/// The request Phone Link fetches its remote flags with, and the values the engine sends in it.
+pub mod remote_config {
+    /// The experimentation service's endpoint.
+    pub const ENDPOINT: &str =
+        "https://default.exp-tas.com/exp017/a5766fee-9478-488b-9fc0-64d1ad72c290-WindowsServices_Evoke/api/v1/tas";
+    /// The same path on the self-hosted host, used while the flag that selects it is on.
+    pub const SELF_HOSTED_ENDPOINT: &str = "https://tas-prod-dkd7adakcqa3ahf0.b02.azurefd.net/exp017/a5766fee-9478-488b-9fc0-64d1ad72c290-WindowsServices_Evoke/api/v1/tas";
+
+    pub const CACHE_CONTROL: &str = "Cache-Control";
+    pub const CALLER_ID: &str = "X-PHOTOS-CALLERID";
+    pub const EVOKE_RING: &str = "X-EVOKE-RING";
+    pub const RING: &str = "X-WINNEXT-RING";
+    pub const TELEMETRY_LEVEL: &str = "X-WINNEXT-TELEMETRYLEVEL";
+    pub const OS_VERSION: &str = "X-WINNEXT-OSVERSION";
+    pub const APP_VERSION: &str = "X-WINNEXT-APPVERSION";
+    pub const PLATFORM: &str = "X-WINNEXT-PLATFORM";
+    pub const CAN_TAILOR: &str = "X-WINNEXT-CANTAILOR";
+    pub const CLIENT_ID: &str = "X-MSEDGE-CLIENTID";
+    pub const PUBLISHER_DEVICE_ID: &str = "X-WINNEXT-PUBDEVICEID";
+    pub const IF_NONE_MATCH: &str = "If-None-Match";
+
+    pub const CACHE_CONTROL_VALUE: &str = "no-cache, no-store";
+    /// Selects Phone Link's configuration.
+    pub const CALLER_ID_VALUE: &str = "9NMPJ99VJBWV";
+    /// The values the engine reports for Windows' diagnostic level, build and tailoring setting.
+    pub const TELEMETRY_LEVEL_VALUE: &str = "Basic";
+    pub const OS_VERSION_VALUE: &str = "10.0.26100.6899";
+    pub const CAN_TAILOR_VALUE: &str = "True";
+    pub const PLATFORM_VALUE: &str = "Desktop";
 }
 
 #[cfg(test)]

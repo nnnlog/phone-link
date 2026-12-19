@@ -11,6 +11,7 @@ fn item(extra: &str) -> NotificationItem {
 fn input() -> DecisionInput {
     DecisionInput {
         is_new: true,
+        unchanged: false,
         duplicate: (false, false),
         pc_permission: true,
         device_permission: true,
@@ -38,6 +39,9 @@ fn decision_rules() {
 
     let multi = item(r#","importance":4,"flags":8,"template":"$InboxStyle","textLines":["a"]"#);
     assert_eq!(decide(&multi, &DecisionInput { is_new: false, ..input() }), Ok(()));
+    let unchanged = DecisionInput { is_new: false, unchanged: true, ..input() };
+    assert_eq!(decide(&multi, &unchanged), Err(NotShown::Unchanged));
+    assert_eq!(decide(&important, &unchanged), Ok(()), "only an only-alert-once update is held back");
 
     assert_eq!(decide(&important, &DecisionInput { duplicate: (true, false), ..input() }), Ok(()));
     assert_eq!(decide(&important, &DecisionInput { duplicate: (true, true), ..input() }), Err(NotShown::Duplicate));

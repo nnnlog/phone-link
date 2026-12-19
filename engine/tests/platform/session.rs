@@ -9,6 +9,7 @@ use std::time::Duration;
 use fakes::*;
 use phonelink_engine::config::EngineConfig;
 use phonelink_engine::platform::session::WaitOutcome;
+use phonelink_engine::platform::session_control::StopKind;
 use phonelink_engine::platform::{SessionPhase, route};
 use phonelink_engine::proto::platform_sdk::v1 as pb;
 use phonelink_engine::seams::{
@@ -1165,13 +1166,15 @@ async fn local_disconnect_sends_the_request_then_closes() {
 
 #[tokio::test(start_paused = true)]
 async fn local_disconnect_variants() {
-    // SkipPartnerAck when asked.
+    // The lock's stop: PC_LOCK, with SkipPartnerAck.
     let w = world();
     w.connect_phone().await;
-    w.sessions.disconnect_with(&phone_id(), true, stop_trace()).await;
+    w.sessions.disconnect_with(&phone_id(), StopKind::PcLock, stop_trace()).await;
 
     let sent = w.pair.pc_link.sent_on(route::PLATFORM_DISCONNECT_REQUEST).pop().unwrap();
     assert!(sent.options.skip_partner_ack && sent.options.one_way && sent.options.skip_wake_if_not_connected);
+    let body = pb::PlatformDisconnectRequest::decode(sent.message.payload.as_slice()).unwrap();
+    assert_eq!(body.reason, pb::PlatformDisconnectRequestReason::PcLock as i32);
 
     // Not connected: no request, still closes.
     let w = world();

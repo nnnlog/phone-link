@@ -9,6 +9,7 @@
 //! `cs_initialize_ack_message { status: ERROR }`: the PC never accepts a phone-initiated connection.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
@@ -152,6 +153,7 @@ pub enum ContextSendError {
 struct PartnerContext {
     dropped: CancellationToken,
     inbound: broadcast::Sender<ContextSourceMessage>,
+    nano_transport_preference: Arc<AtomicBool>,
 }
 
 /// The live context handles, one per partner while its context source exists.
@@ -170,9 +172,18 @@ impl ContextHub {
     /// The partner's context source now exists.
     pub fn created(&self, partner: &DcgClient) {
         let mut partners = self.partners.lock_or_panic();
-        partners
-            .entry(partner.clone())
-            .or_insert_with(|| PartnerContext { dropped: CancellationToken::new(), inbound: broadcast::channel(64).0 });
+        partners.entry(partner.clone()).or_insert_with(|| PartnerContext {
+            dropped: CancellationToken::new(),
+            inbound: broadcast::channel(64).0,
+            nano_transport_preference: Arc::default(),
+        });
+    }
+
+    /// The partner's validation recorded `NANO_TRANSPORT_PREFERENCE` on its context source.
+    pub fn record_nano_transport_preference(&self, partner: &DcgClient) {
+        if let Some(p) = self.partners.lock_or_panic().get(partner) {
+            p.nano_transport_preference.store(true, Ordering::SeqCst);
+        }
     }
 
     /// The partner's context source is gone: every handle on it is dropped.
@@ -200,6 +211,7 @@ impl ContextHub {
             request_timeout: self.request_timeout,
             dropped: p.dropped.clone(),
             inbound: p.inbound.clone(),
+            nano_transport_preference: p.nano_transport_preference.clone(),
         })
     }
 }
@@ -214,6 +226,7 @@ pub struct ContextHandle {
     request_timeout: std::time::Duration,
     dropped: CancellationToken,
     inbound: broadcast::Sender<ContextSourceMessage>,
+    nano_transport_preference: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ContextHandle {
@@ -235,6 +248,11 @@ impl ContextHandle {
 
     pub fn is_dropped(&self) -> bool {
         self.dropped.is_cancelled()
+    }
+
+    /// The partner's `/SessionValidation` recorded `NANO_TRANSPORT_PREFERENCE` on this context source.
+    pub fn partner_has_nano_transport_preference(&self) -> bool {
+        self.nano_transport_preference.load(Ordering::SeqCst)
     }
 
     /// Both are handles on the same context source of the same partner (a source created again after

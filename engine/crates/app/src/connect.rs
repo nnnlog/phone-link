@@ -18,7 +18,7 @@ use tracing::{debug, error, info};
 use phonelink_core::codec::valueset::{Value, ValueSet};
 use phonelink_core::types::{DcgClient, TraceContext};
 
-use super::consts::{key, literal, priority, route};
+use super::consts::{flag, key, literal, priority, route};
 use super::phone_record::PhoneRecord;
 use super::request::{AppRequest, AppResponse, RequestKind, RequestOptions};
 use super::{AppError, AppEvent, AppLayer};
@@ -338,9 +338,13 @@ impl AppLayer {
 
         // DeviceInfo.
         d.configuration("DeviceInfo", "SequencedContentSyncs", true)?;
-        d.configuration("DeviceInfo", "SyncSkipMetadataForAuto", false)?;
+        d.configuration(
+            "DeviceInfo",
+            "SyncSkipMetadataForAuto",
+            self.edges.flags.bool(&flag::SYNC_SKIP_METADATA_FOR_AUTO),
+        )?;
         d.configuration("DeviceInfo", "AndroidCanaryOptInNotifications", false)?;
-        d.configuration("DeviceInfo", "yppPresenceFlowConfig", false)?;
+        d.configuration("DeviceInfo", "yppPresenceFlowConfig", self.edges.flags.bool(&flag::PRESENCE_FLOW))?;
         d.attribute("DeviceInfo", "flightRing", self.config.identity.ring_name.clone())?;
         d.attribute("DeviceInfo", "appVersion", self.standard_keys.app_version.clone())?;
         d.attribute("DeviceInfo", "displayName", self.standard_keys.display_name.clone())?;
@@ -565,13 +569,12 @@ impl AppLayer {
         *token = CancellationToken::new();
     }
 
-    /// Whether more whole seconds than the cooldown's have passed at `now` since the time the last
-    /// became-`Connected` connect that ran recorded; true before any has.
+    /// Whether more whole seconds than the cooldown's (a remote flag) have passed at `now` since the
+    /// time the last became-`Connected` connect that ran recorded; true before any has.
     fn connected_cooldown_passed(&self, now: Instant) -> bool {
         let last = *self.connect.last_connected_trigger.lock_or_recover();
-        last.is_none_or(|t| {
-            now.saturating_duration_since(t).as_secs() > self.config.app.connect_on_connected_cooldown.as_secs()
-        })
+        let cooldown = self.edges.flags.int(&flag::CONNECTED_COOLDOWN_SECS);
+        last.is_none_or(|t| i64::try_from(now.saturating_duration_since(t).as_secs()).unwrap_or(i64::MAX) > cooldown)
     }
 
     /// Records the time `started` a became-`Connected` trigger took before its connect, unless the

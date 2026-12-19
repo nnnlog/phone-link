@@ -93,8 +93,6 @@ pub struct PhotosState {
     pub deletion_allowed: bool,
     /// Delete is offered and enabled.
     pub delete_available: bool,
-    /// "New-photo notifications".
-    pub new_photo_notifications: bool,
     pub syncing: bool,
     pub up_to_date: bool,
     pub last_sync_ms: Option<i64>,
@@ -109,7 +107,6 @@ impl From<&PhotosStatus> for PhotosState {
             full_access_reminder: s.full_access_reminder,
             deletion_allowed: s.deletion_allowed,
             delete_available: s.delete_offered && s.delete_enabled,
-            new_photo_notifications: s.new_photo_notifications,
             syncing: s.syncing,
             up_to_date: s.up_to_date,
             last_sync_ms: s.last_sync_ms,
@@ -179,7 +176,7 @@ pub struct PhotoFileName {
     pub extension: String,
 }
 
-/// A change to photos: re-read the gallery or the state, or a full image, delete or open to handle.
+/// A change to photos: re-read the gallery or the state, or a full image or delete to handle.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum PhotosChange {
     GalleryChanged,
@@ -191,10 +188,6 @@ pub enum PhotosChange {
     DeleteFinished {
         result: PhotoDeleteResult,
     },
-    /// The user clicked a new-photo notification: open the photo in the default viewer.
-    OpenImage {
-        id: i64,
-    },
 }
 
 impl From<&PhotosEvent> for PhotosChange {
@@ -204,7 +197,6 @@ impl From<&PhotosEvent> for PhotosChange {
             PhotosEvent::StatusChanged { .. } => PhotosChange::StateChanged,
             PhotosEvent::FullImageStored { id, .. } => PhotosChange::FullImageStored { id: *id },
             PhotosEvent::DeleteFinished { result, .. } => PhotosChange::DeleteFinished { result: result.into() },
-            PhotosEvent::OpenImage { id, .. } => PhotosChange::OpenImage { id: *id },
         }
     }
 }
@@ -360,10 +352,5 @@ impl PhotosApi {
     /// "Allow deleting photos".
     pub fn set_deletion_allowed(&self, on: bool) -> Result<(), FeatureApiError> {
         self.run(|f| f.set_deletion_allowed(on))
-    }
-
-    /// "New-photo notifications".
-    pub fn set_new_photo_notifications(&self, on: bool) -> Result<(), FeatureApiError> {
-        self.run(|f| f.set_new_photo_notifications(on))
     }
 }

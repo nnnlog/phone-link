@@ -11,15 +11,18 @@ AbstractButton {
     // "bannersAndList", "listOnly" or "off".
     property string choice
     property string appName
+    // Whether Off is offered: an app that follows the default for apps is always listed.
+    property bool offersOff: true
 
     signal chosen(string choice)
 
-    readonly property var choices: [
+    readonly property var allChoices: [
         { key: "bannersAndList", title: L10n.t("Banners and List") },
         { key: "listOnly", title: L10n.t("List Only") },
         { key: "off", title: L10n.t("Off") }
     ]
-    readonly property string title: (choices.find(c => c.key === choice) || { title: "" }).title
+    readonly property var choices: offersOff ? allChoices : allChoices.filter(c => c.key !== "off")
+    readonly property string title: (allChoices.find(c => c.key === choice) || { title: "" }).title
 
     function openMenu() {
         menu.show(choices.map(c => ({ text: c.title, chosen: c.key === button.choice, onTriggered: () => button.chosen(c.key) })),
@@ -31,9 +34,9 @@ AbstractButton {
     implicitHeight: 28
 
     readonly property list<TextMetrics> widths: [
-        TextMetrics { text: button.choices[0].title; font.pixelSize: Theme.bodySize },
-        TextMetrics { text: button.choices[1].title; font.pixelSize: Theme.bodySize },
-        TextMetrics { text: button.choices[2].title; font.pixelSize: Theme.bodySize }
+        TextMetrics { text: button.allChoices[0].title; font.pixelSize: Theme.bodySize },
+        TextMetrics { text: button.allChoices[1].title; font.pixelSize: Theme.bodySize },
+        TextMetrics { text: button.allChoices[2].title; font.pixelSize: Theme.bodySize }
     ]
     hoverEnabled: true
     Accessible.role: Accessible.ComboBox

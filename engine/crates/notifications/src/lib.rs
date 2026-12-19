@@ -52,6 +52,7 @@ use phonelink_app::consts::{capability as phone_capability, permission, platform
 use phonelink_app::{AppError, AppLayer, AppOutcome, ConnectProvider, PhoneRecord};
 use phonelink_core::codec::valueset::Value;
 use phonelink_core::edge::Clock;
+use phonelink_core::flags::Flags;
 use phonelink_core::types::DcgClient;
 use phonelink_features::shared::db::{FeatureDb, PhoneStores, StoreError};
 use phonelink_features::shared::notifier::SystemNotifier;
@@ -63,7 +64,7 @@ pub use settings::AppFlags;
 
 use phonelink_core::sync::MutexExt;
 use phonelink_features::RegistrationError;
-use presentation::{Dedupe, Throttle, ThrottleConfig};
+use presentation::{Dedupe, Throttle};
 use store::value as stored;
 
 mod views;
@@ -245,6 +246,8 @@ struct PhoneRuntime {
 /// feature's tasks reach it; it holds the App layer weakly.
 pub(crate) struct Inner {
     config: NotificationsConfig,
+    /// The remote flags: throttling and quiet by default.
+    flags: Flags,
     app: Weak<AppLayer>,
     clock: Arc<dyn Clock>,
     notifier: Arc<dyn SystemNotifier>,
@@ -352,7 +355,7 @@ impl Inner {
         let flags = settings::effective_flags(
             sync.as_ref(),
             local.as_ref(),
-            self.config.quiet_by_default,
+            self.flags.bool(&settings::QUIET_BY_DEFAULT),
             Self::default_preference(db)?,
         );
         Ok((flags, local.map_or(0, |l| l.mute_expiration_ticks)))
@@ -426,6 +429,8 @@ impl Inner {
             low_ram_device: Self::bool_value(&db, stored::LOW_RAM_DEVICE, false)?,
             setup_completed: Self::bool_value(&db, stored::SETUP_COMPLETED, false)?,
             post_notification_needed: post_notification_needed(&record),
+            quiet_by_default: self.flags.bool(&settings::QUIET_BY_DEFAULT),
+            default_preference: Self::default_preference(&db)?,
         })
     }
 
@@ -543,8 +548,8 @@ impl std::fmt::Debug for Notifications {
 /// Installs the feature.
 ///
 /// Registers the `notifications` content processor, the `SyncNotifications` connect provider and
-/// the `notifications` notification responder, starts the permission watcher, and starts draining
-/// the selected phone's action queue.
+/// the `notifications` notification responder, starts the permission and remote-flag watchers, and
+/// starts draining the selected phone's action queue.
 ///
 /// `messaging` answers whether a group
 /// message (`isReadOnlyGroupMessage`) may alert; `None` ⇒ never.
@@ -559,6 +564,7 @@ pub fn install(
 
     let inner = Arc::new_cyclic(|weak| Inner {
         config,
+        flags: env.edges.flags.clone(),
         app: Arc::downgrade(&env.app),
         clock: env.edges.clock.clone(),
         notifier: env.notifier.clone(),
@@ -585,6 +591,7 @@ pub fn install(
     env.responses.register(FEATURE, Arc::new(responses::Responder::new(&inner))).map_err(RegistrationError::from)?;
 
     inner.spawn_event_watcher(&env.app);
+    inner.spawn_flag_watcher();
     inner.observe_selection(&env.app);
     Ok(Arc::new(Notifications { inner }))
 }
@@ -750,26 +757,12 @@ impl Notifications {
     }
 }
 
-/// Refuses a non-positive throttling value or a monitoring period longer than the cooldown.
+/// Refuses a zero queue expiry or dedupe window.
 fn validate_config(config: &NotificationsConfig) -> Result<(), FeatureError> {
-    let positive = config.throttling_threshold > 0
-        && !config.throttling_monitoring_period.is_zero()
-        && !config.throttling_cooldown.is_zero();
-    if !positive || config.throttling_monitoring_period > config.throttling_cooldown {
-        return Err(FeatureError::Config("notification throttling parameters".into()));
-    }
     if config.queue_expiry.is_zero() || config.dedupe_window.is_zero() {
         return Err(FeatureError::Config("notification queue expiry and dedupe window must be positive".into()));
     }
     Ok(())
-}
-
-fn throttle_config(config: &NotificationsConfig) -> ThrottleConfig {
-    ThrottleConfig {
-        threshold: config.throttling_threshold,
-        monitoring_period: config.throttling_monitoring_period,
-        cooldown: config.throttling_cooldown,
-    }
 }
 
 #[cfg(test)]

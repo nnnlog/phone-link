@@ -44,6 +44,16 @@ impl Inner {
         ControlOutcome::RingSent(RingRequest::Off)
     }
 
+    /// The phone reported it stopped ringing: a ring shown for it ends, its stop confirmation with it;
+    /// nothing is sent.
+    pub(super) fn phone_reported_stop(&self, phone: &DcgClient) {
+        let ended = self.state.lock_or_panic().phone(phone).ring.take().is_some();
+        if ended {
+            info!(%phone, "ring my phone ended; the phone reported it stopped");
+            self.changed(phone);
+        }
+    }
+
     /// Shows `phone` ringing with a new countdown; the countdown task ends it.
     pub(super) fn start_ringing(&self, phone: &DcgClient, confirm_stop: bool) {
         let countdown = self.config.ring_my_phone_countdown;

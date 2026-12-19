@@ -174,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mirroring.showMainWindow = { [weak self] in self?.showMainWindow() }
         mirroring.showApps = { [weak self] in self?.navigator.show(.apps) }
         edges.mirrorPresenter.onAudioOutputChanged = { [weak self] in self?.mirroring.audioOutputChanged() }
+        edges.mirrorPresenter.onPowerSourceChanged = { [weak self] in self?.mirroring.idleInputsChanged() }
 
         pairing.onPaired = { [weak self] phoneId in
             self?.controller.selectPhone(phoneId)

@@ -26,6 +26,11 @@ pub struct PhoneInfo {
     pub connected: bool,
     /// The phone turned every feature off for this PC.
     pub all_features_disabled: bool,
+    /// Link to Windows on the phone is too old for this PC: the UI asks the user to update it.
+    pub needs_link_to_windows_update: bool,
+    /// This app is too old for the phone's service: the UI asks the user to update the app. When
+    /// set, `needs_link_to_windows_update` is not.
+    pub needs_app_update: bool,
 }
 
 /// A phone the user can select.
@@ -71,7 +76,7 @@ impl PhoneApi {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl PhoneApi {
-    /// The selected phone's name, make, model, OS version and connection state.
+    /// The selected phone's name, make, model, OS version, connection state and compatibility.
     ///
     /// Fails with `NoPhone` when no phone is selected. A phone that reports no name is "Phone".
     pub fn info(&self) -> Result<PhoneInfo, FeatureApiError> {
@@ -93,6 +98,8 @@ impl PhoneApi {
             os_version: record.as_ref().and_then(|r| nonblank(r.current_os_version().map(str::to_owned))),
             connected: core.phone_connected(),
             all_features_disabled: record.as_ref().is_some_and(|r| r.all_features_disabled),
+            needs_link_to_windows_update: record.as_ref().is_some_and(|r| r.needs_ypp_update(core.app.flags())),
+            needs_app_update: record.as_ref().is_some_and(|r| r.pc_needs_ypp_update(core.app.flags())),
         })
     }
 

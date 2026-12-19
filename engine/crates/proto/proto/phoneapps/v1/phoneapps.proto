@@ -42,9 +42,39 @@ message PhoneAppSync {
   }
 }
 
+message RecentApp {
+  int64 id = 1;
+  string app_package_name = 2;
+  google.protobuf.Timestamp last_updated_time = 3;
+  int32 rank = 4;
+  int64 task_id = 5;
+  optional string intent_action = 6;
+  optional string description = 7;
+  optional string windows_document_uri = 8;
+  optional string web_document_uri = 9;
+  int64 checksum = 10;
+}
+
+message RecentAppCreateOrUpdate {
+  phoneapps.v1.RecentApp item = 1;
+}
+
+message RecentAppDelete {
+  int64 id = 1;
+}
+
+message RecentAppSync {
+  oneof operation {
+    phoneapps.v1.RecentAppCreateOrUpdate create_or_update = 1;
+    phoneapps.v1.RecentAppDelete delete = 2;
+  }
+}
+
 message PhoneAppsResponseMessage {
   phoneapps.v1.PhoneAppsResponseStatus status = 1;
   phoneapps.v1.PhoneAppMetadata metadata = 2;
   repeated phoneapps.v1.PhoneAppSync items = 3;
+  bool has_more_items = 4;
+  repeated phoneapps.v1.RecentAppSync recent_apps = 5;
 }
 

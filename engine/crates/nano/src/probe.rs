@@ -83,7 +83,8 @@ async fn open_relayed(
     r: &super::cloud_relay::RelayServers,
     phone: DcgClient,
 ) -> Result<DeviceConnection, String> {
-    initialize_context(handle, 0, config.initialize_ack_timeout).await.map_err(|e| e.to_string())?;
+    let trace = phonelink_core::types::TraceContext::new_root(Vec::new());
+    initialize_context(handle, 0, config.initialize_ack_timeout, &trace).await.map_err(|e| e.to_string())?;
 
     let servers = IceServers {
         stun_url: r.stun_urls.join(" "),

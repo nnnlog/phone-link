@@ -2,6 +2,8 @@
 //! the status pull `GET /devicestatus`, the MSAEP tag-8 push subscriber and the
 //! `/remotedevicestatus` receiver that answers the PC's own status.
 //!
+//! The push subscriber also serves Phone Link's reading of the push.
+//!
 //! The set (`UPDATE /devicestatus`)
 //! and DND permission requests are part of the contract but never sent, as on Windows — nothing here
 //! builds them.
@@ -16,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::Inner;
 use super::edge::{PcStatusSource, pc_status_response, unknown_error_response};
-use super::model::{Received, decode_received};
+use super::model::{CdehStatus, Received, decode_received};
 use phonelink_core::types::TraceContext;
 use phonelink_proto::platform_sdk::v1::ProtoDeviceResourceRequestType;
 use phonelink_transport::auth::PeerDevice;
@@ -60,17 +62,20 @@ pub fn pull_request(
     }
 }
 
-/// The tag-8 subscriber: decodes `PubSubPayload.additional`, ignores a decode failure or a status
-/// other than `OK`, and replaces the status of the phone the publication arrived from — the partner
-/// of its platform connection (`MsaepMessage.dcg_client_id` is not read) — when it is one of the
-/// account's phones. Runs on the router's task: it only updates memory and spawns the rest.
+/// The tag-8 subscriber, serving both models: decodes `PubSubPayload.additional` and ignores a
+/// decode failure or a status other than `OK`. The publishing phone is the partner of the platform
+/// connection the publication arrived on (`MsaepMessage.dcg_client_id` is not read). An `OK` push
+/// with `info` from the selected phone is written into the Phone Link model
+/// (`Inner::apply_phone_link_push`); every `OK` push replaces the CDEH model of its
+/// phone when that is one of the account's phones. Runs on the router's task, so pushes apply in
+/// arrival order: it updates memory and the phone record and spawns the rest.
 pub(crate) struct StatusPushObserver(pub(crate) Weak<Inner>);
 
 impl PublicationObserver for StatusPushObserver {
     fn on_publication(&self, publication: &Publication) {
         let Some(inner) = self.0.upgrade() else { return };
-        let status = match decode_received(&publication.payload.additional) {
-            Ok(Received::Ok(status)) => status,
+        let info = match decode_received(&publication.payload.additional) {
+            Ok(Received::Ok(info)) => info,
             Ok(Received::NotOk(status)) => {
                 debug!(partner = %publication.source, status, "device-status push not OK; ignored");
                 return;
@@ -81,11 +86,15 @@ impl PublicationObserver for StatusPushObserver {
             }
         };
 
+        if let Some(info) = &info {
+            inner.apply_phone_link_push(&publication.source, info);
+        }
+
         let Some(peer) = inner.env.peers.peer(&publication.source) else {
-            warn!(partner = %publication.source, "device-status push from a device not in the account's list; ignored");
+            warn!(partner = %publication.source, "device-status push from a device not in the account's list; CDEH model not written");
             return;
         };
-        inner.set_cdeh_status(&peer.client, status);
+        inner.set_cdeh_status(&peer.client, CdehStatus::read(info.as_ref()));
     }
 }
 

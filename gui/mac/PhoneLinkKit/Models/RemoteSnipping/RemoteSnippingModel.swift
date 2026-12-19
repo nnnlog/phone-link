@@ -85,10 +85,6 @@ public final class RemoteSnippingModel {
     /// The permission request runs: the link reads "Finishing up".
     public var requestingPermission: Bool { settings?.requestingPermission == true }
 
-    /// The photos settings' "Notify me about new photos" applies: these notifications do not stand in
-    /// for it.
-    public var photosNotificationsApply: Bool { settings?.coversPhotosNotifications != true }
-
     /// The "Allow permissions" link: asks the phone; the phone shows its prompt.
     public func requestPermission() async {
         do {

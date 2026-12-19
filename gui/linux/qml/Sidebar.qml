@@ -390,14 +390,17 @@ Rectangle {
                         }
                     }
 
-                    // While the phone can't be reached, or Link to Windows is turned off on it: why or what
-                    // to do, and Reconnect. The line above already names the state. The turned-off state
-                    // ends only with the phone's reply to a request this computer sends, which Reconnect
-                    // sends at once.
+                    // While the phone can't be reached, Link to Windows is turned off on it, or this app or Link
+                    // to Windows is too old for the other: why or what to do, and Reconnect. The line above already names the
+                    // connection state. The turned-off state ends only with the phone's reply to a request this
+                    // computer sends, and an updated Link to Windows reports its version in that reply, which
+                    // Reconnect sends at once.
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.topMargin: 4
-                        visible: sidebar.phoneKnown && (EngineBridge.featuresDisabled || !sidebar.connected)
+                        visible: sidebar.phoneKnown
+                            && (EngineBridge.featuresDisabled || !sidebar.connected || EngineBridge.needsAppUpdate
+                                || EngineBridge.needsLinkToWindowsUpdate)
                         implicitHeight: noticeRow.implicitHeight + 16
                         radius: Theme.moduleRadius
                         color: Theme.sidebarModule
@@ -415,6 +418,10 @@ Rectangle {
                                 Layout.fillWidth: true
                                 text: EngineBridge.featuresDisabled
                                     ? L10n.t("Turn on Link to Windows on your phone, then reconnect.")
+                                    : sidebar.connected && EngineBridge.needsAppUpdate
+                                    ? L10n.t("Update Phone Link on this computer.")
+                                    : sidebar.connected && EngineBridge.needsLinkToWindowsUpdate
+                                    ? L10n.t("Update Link to Windows on your phone, then reconnect.")
                                     : sidebar.connection.failure || L10n.t("Your phone can't be reached right now.")
                                 color: Theme.secondaryText
                                 font.pixelSize: Theme.subheadSize

@@ -52,6 +52,7 @@ use tracing::{error, info, warn};
 use phonelink_app::{AppEvent, AppLayer, ConnectProvider, PhoneRecord, consts::permission};
 use phonelink_core::config::AppConfig;
 use phonelink_core::edge::{Clock, HostInfo};
+use phonelink_core::flags::Flags;
 use phonelink_core::seams::PartnerSessionControl;
 use phonelink_core::types::DcgClient;
 
@@ -197,6 +198,8 @@ struct RunState {
 pub(crate) struct Inner {
     config: MessagingConfig,
     app_config: AppConfig,
+    /// The remote flags: which kinds of parts can be downloaded and sent.
+    flags: Flags,
     app: Weak<AppLayer>,
     sessions: Arc<dyn PartnerSessionControl>,
     clock: Arc<dyn Clock>,
@@ -462,6 +465,7 @@ impl Messaging {
         let inner = Arc::new(Inner {
             config,
             app_config: env.config.app.clone(),
+            flags: env.edges.flags.clone(),
             app: Arc::downgrade(&env.app),
             sessions: env.sessions.clone(),
             clock: env.edges.clock.clone(),

@@ -1,6 +1,7 @@
 //! Ring my phone — the ring capability from the connect reply, when the control is offered, the
 //! `RING_MY_PHONE` request through the App layer and how its outcome is mapped, the 20 s countdown,
-//! the two-step stop and the ringing state a failed stop brings back.
+//! the two-step stop, the ringing state a failed stop brings back, and the phone's report that it
+//! stopped.
 
 use crate::support::app_world;
 use crate::support::device_status_world::fixture;
@@ -13,7 +14,10 @@ use fixture::*;
 use phonelink_engine::app::{AppOutcome, PhoneRecord, ResourceFailure};
 use phonelink_engine::codec::valueset::{Value, ValueSet};
 use phonelink_engine::edge::LockState;
-use phonelink_engine::features::device_status::{ControlOutcome, Prompt, RingControl, RingRequest, RingShown};
+use phonelink_engine::features::device_status::{
+    ControlOutcome, DeviceStatusEvent, Prompt, RingControl, RingRequest, RingShown,
+};
+use phonelink_engine::flags::testing::serve;
 use phonelink_engine::proto::platform_sdk::v1::{
     DeviceResourceManagerMessage, DeviceResourceManagerResponseMessage, DeviceResourceManagerResponseMessageType,
 };
@@ -23,8 +27,11 @@ use phonelink_engine::seams::{
 };
 use phonelink_engine::types::{HeaderMap, MessageType, TransportMessage};
 use prost::Message;
+use serde_json::json;
 
 const DRM: &str = "/DeviceResourceManager";
+/// The remote flag of the ring control.
+const RING_OPTION: &str = "EnableRingMyPhonePL";
 
 /// A reply of the phone's `/DeviceResourceManager` receiver carrying `status`.
 fn drm_reply(status: i32, response_type: DeviceResourceManagerResponseMessageType) -> PlatformResponse {
@@ -48,9 +55,11 @@ fn ok_reply() -> PlatformResponse {
     drm_reply(1, DeviceResourceManagerResponseMessageType::Success)
 }
 
-/// A fixture whose phone announced it can ring and whose DRM requests are answered `OK`.
+/// A fixture whose phone announced it can ring, whose DRM requests are answered `OK`, and whose remote
+/// configuration turns the ring control on, as the one served to a retail PC does.
 async fn ringable_with(config: DeviceStatusConfig) -> Fixture {
     let f = Fixture::with_config(config);
+    serve(&f.fw.env.edges.flags, [(RING_OPTION, json!(true))]);
     f.h.messenger.answer_all(ok_reply());
     f.h.app.update_phone_record(|r| {
         r.apply_device_status_connect_reply(
@@ -163,9 +172,29 @@ async fn the_control_exists_for_a_ringable_android_phone_of_the_account() {
     f.fw.peers.remove(&phone());
     assert_eq!(ring(&f), None);
 
-    // The option off.
-    let f = ringable_with(DeviceStatusConfig { ring_my_phone_enabled: false, ..DeviceStatusConfig::default() }).await;
+    // The option off: served off, or not served (its default).
+    serve(&f.fw.env.edges.flags, [(RING_OPTION, json!(false))]);
     assert_eq!(ring(&f), None);
+    serve(&f.fw.env.edges.flags, []);
+    assert_eq!(ring(&f), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_remote_configuration_re_evaluates_the_control_and_announces_it() {
+    let mut f = ringable().await;
+    while f.events.try_recv().is_ok() {}
+
+    serve(&f.fw.env.edges.flags, [(RING_OPTION, json!(false))]);
+    settle().await;
+    assert_eq!(ring(&f), None);
+    assert!(
+        matches!(f.events.try_recv(), Ok(DeviceStatusEvent::Changed { phone: p }) if p == phone()),
+        "the selected phone's status is announced as changed"
+    );
+
+    serve(&f.fw.env.edges.flags, [(RING_OPTION, json!(true))]);
+    settle().await;
+    assert!(ring(&f).is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -338,6 +367,55 @@ async fn without_the_stop_option_the_ring_runs_out() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     settle().await;
     assert_eq!(shown(&f), RingShown::Off);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Phone-reported stop
+// ------------------------------------------------------------------------------------------------
+
+/// The selected phone's status push with `ring_my_phone_stopped = true` ends its ring — the stop
+/// confirmation with it — and sends nothing; `false` or no report lets it ring on, and a report
+/// while not ringing changes nothing.
+#[tokio::test(start_paused = true)]
+async fn the_phones_report_that_it_stopped_ringing_ends_the_ring() {
+    use crate::support::device_status_world::{StatusWorld, phone_item, status_message};
+    use crate::support::platform_world::phone_id;
+    use phonelink_engine::proto::device_info::v1::{DeviceStatus as PbDeviceStatus, DeviceStatusResponseStatus};
+
+    let sw = StatusWorld::new(phone_item());
+    serve(&sw.env.edges.flags, [(RING_OPTION, json!(true))]);
+    let ds = sw.install();
+    sw.w.connect_phone().await;
+    settle().await;
+    sw.app.update_phone_record(|r| {
+        r.apply_device_status_connect_reply(
+            &ValueSet::new().with("capabilities", ValueSet::new().with("ringMyPhoneCapabilities", 1i32)),
+        )
+    });
+    settle().await;
+
+    let shown = || ds.status(&phone_id()).ring_my_phone.expect("the ring control exists").shown;
+    let report = |stopped: Option<bool>| {
+        let info = PbDeviceStatus { ring_my_phone_stopped: stopped, ..Default::default() };
+        status_message(DeviceStatusResponseStatus::Ok as i32, Some(info))
+    };
+    let ring_requests =
+        || sw.pulls().iter().filter(|m| m.resource_type == 7).map(|m| m.resource_path.clone()).collect::<Vec<_>>();
+
+    assert_eq!(ds.ring_my_phone(&phone_id()), ControlOutcome::RingSent(RingRequest::On));
+    sw.phone_publishes(8, "m-1", report(None)).await;
+    sw.phone_publishes(8, "m-2", report(Some(false))).await;
+    assert!(matches!(shown(), RingShown::Ringing { .. }), "rings on");
+
+    assert_eq!(ds.stop_ringing(&phone_id()), ControlOutcome::Prompt(Prompt::StopRinging));
+    sw.phone_publishes(8, "m-3", report(Some(true))).await;
+    assert_eq!(shown(), RingShown::Off);
+    assert_eq!(ring_requests(), vec!["/ringmyphone".to_string()], "only the ring was sent");
+
+    sw.phone_publishes(8, "m-4", report(Some(true))).await;
+    assert_eq!(shown(), RingShown::Off);
+    assert_eq!(ds.ring_my_phone(&phone_id()), ControlOutcome::RingSent(RingRequest::On));
+    assert_eq!(shown(), ringing(20, false), "a new ring, no confirmation left over");
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -503,8 +503,8 @@ impl Session {
     }
 
     /// An internet error, a 401 other than categories 1 and 4, 429, or 5xx; anything else only while
-    /// the PC has no internet connection — except a cancelled request, a 401 of category 1 or 4 and
-    /// an open circuit, which never are.
+    /// the PC has no internet connection — except a cancelled request, a resilience-policy timeout, a
+    /// 401 of category 1 or 4 and an open circuit, which never are.
     fn recoverable(&self, e: &RestError) -> bool {
         use ServiceRequestStatus as S;
         match e.status() {
@@ -515,9 +515,13 @@ impl Session {
                 | S::ServiceError
                 | S::AccessTokenRetrievalError,
             ) => true,
-            Some(S::Cancelled | S::MsaUnauthorizedRequest | S::StrongAuthUnauthorizedRequest | S::BrokenCircuit) => {
-                false
-            }
+            Some(
+                S::Cancelled
+                | S::RequestTimeout
+                | S::MsaUnauthorizedRequest
+                | S::StrongAuthUnauthorizedRequest
+                | S::BrokenCircuit,
+            ) => false,
             _ => !self.reachability.is_internet_available(),
         }
     }
@@ -533,6 +537,7 @@ impl Session {
                 | S::MsaTokenUserInteractionRequired,
             ) => PairingResult::MsaTokenInvalid,
             Some(S::InternetError) => PairingResult::NetworkUnavailable,
+            Some(S::RequestTimeout) => PairingResult::TimeoutError,
             _ if !self.reachability.is_internet_available() => PairingResult::NetworkUnavailable,
             _ => PairingResult::InternalError,
         }

@@ -159,7 +159,7 @@ CREATE TABLE low_battery_notification (
         enabled INTEGER NOT NULL,
         last_shown_ms INTEGER
     );
-== phone file_transfer: 2 migrations
+== phone file_transfer: 3 migrations
 -- 0
 CREATE TABLE phone_state (
         id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -169,6 +169,8 @@ CREATE TABLE phone_state (
     );
 -- 1
 ALTER TABLE phone_state ADD COLUMN files_permission_granted INTEGER NOT NULL DEFAULT 0;
+-- 2
+ALTER TABLE phone_state DROP COLUMN show_folder_setting;
 == phone messaging: 1 migrations
 -- 0
 
@@ -448,7 +450,7 @@ CREATE TABLE phone_state (
         size INTEGER NOT NULL,
         jpeg BLOB NOT NULL
     );
-== phone photos: 1 migrations
+== phone photos: 2 migrations
 -- 0
 
 CREATE TABLE media (
@@ -481,13 +483,15 @@ CREATE TABLE photos_state (
 );
 INSERT INTO photos_state (id) VALUES (1);
 
+-- 1
+ALTER TABLE photos_state DROP COLUMN new_photo_notifications;
 == phone remote_control: 1 migrations
 -- 0
 CREATE TABLE phone_setting (
         name TEXT NOT NULL PRIMARY KEY,
         value INTEGER NOT NULL
     );
-== phone remote_snipping: 1 migrations
+== phone remote_snipping: 2 migrations
 -- 0
 CREATE TABLE phone_state (
         id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -497,6 +501,8 @@ CREATE TABLE phone_state (
         last_popup_ms INTEGER,
         capability_answer INTEGER
     );
+-- 1
+ALTER TABLE phone_state DROP COLUMN capability_answer;
 == phone screen_mirroring: 2 migrations
 -- 0
 CREATE TABLE settings (

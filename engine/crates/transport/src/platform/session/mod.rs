@@ -57,7 +57,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use super::router::Router;
-use super::session_control::{is_persistent_disconnect_reason, send_disconnect_request};
+use super::session_control::{StopKind, is_persistent_disconnect_reason, send_disconnect_request};
 use phonelink_core::config::EngineConfig;
 use phonelink_core::seams::{
     ConnectOutcome, ConnectRequest, ConnectionFailure, HubControl, PartnerConnector, PartnerSessionControl,
@@ -409,14 +409,14 @@ impl PartnerSessions {
     /// close the hub connection unless another partner of the environment uses it. `trace` is the
     /// stop's trace context, which the request carries in its body.
     pub async fn disconnect(&self, partner: &DcgClient, trace: TraceContext) {
-        self.disconnect_with(partner, false, trace).await;
+        self.disconnect_with(partner, StopKind::Default, trace).await;
     }
 
-    /// [`PartnerSessions::disconnect`] with the caller's choice of `SkipPartnerAck` for the disconnect
+    /// [`PartnerSessions::disconnect`] with the caller's kind of stop for the disconnect
     /// request. Bounded by `session_maximum_wait`; the request itself by 30 s. A session the
     /// phone ended stays ended (with its failure); any other connection becomes `Stopped`, and its last
     /// failure becomes a local stop only when it was connected.
-    pub async fn disconnect_with(&self, partner: &DcgClient, skip_partner_ack: bool, trace: TraceContext) {
+    pub async fn disconnect_with(&self, partner: &DcgClient, kind: StopKind, trace: TraceContext) {
         let work = async {
             let connected = self.is_connected(partner);
             let announce = {
@@ -449,7 +449,7 @@ impl PartnerSessions {
 
             if connected {
                 let timeout = self.config.platform.send_disconnect_request_timeout;
-                let response = send_disconnect_request(&self.router, partner, skip_partner_ack, timeout, trace).await;
+                let response = send_disconnect_request(&self.router, partner, kind, timeout, trace).await;
                 if response.status != PlatformRequestStatus::Success {
                     warn!(partner = %partner, status = ?response.status, error = response.status.cause(), "/PlatformDisconnectRequest not delivered; the local disconnect proceeds");
                 }

@@ -16,14 +16,8 @@ struct SettingsPhotosPane: View {
             }
             Section {
                 Toggle("Show photos on this Mac", isOn: $model.showsPhotos)
-                Group {
-                    // A phone that sends its own new-photo notifications has the toggle below instead.
-                    if newPhotos.photosNotificationsApply {
-                        Toggle("Notify me about new photos", isOn: $model.notifiesPhotos)
-                    }
-                    Toggle("Allow deleting photos from this Mac", isOn: $model.allowsPhotoDeletion)
-                }
-                .disabled(!model.showsPhotos)
+                Toggle("Allow deleting photos from this Mac", isOn: $model.allowsPhotoDeletion)
+                    .disabled(!model.showsPhotos)
             }
             .disabled(!model.isAvailable)
             if newPhotos.showsToggle {

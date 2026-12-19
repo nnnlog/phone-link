@@ -261,7 +261,7 @@ impl DcgRest {
                     rest_policy::Bound::Attempt(d) => format!("no reply within the last attempt's {d:?}"),
                 };
                 tracing::debug!(call, %detail, "timed out");
-                return RestError::Transport { call, cause: TransportCause::TimedOut, detail };
+                return RestError::Transport { call, cause: TransportCause::PolicyTimeout, detail };
             }
             PolicyError::BrokenCircuit { retry_after } => PolicyFailure::BrokenCircuit { retry_after },
             PolicyError::ConcurrencyLimit { limit } => PolicyFailure::ConcurrencyLimit { limit },

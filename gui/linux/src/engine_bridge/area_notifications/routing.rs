@@ -68,6 +68,7 @@ impl EngineBridge {
             "requestSensitiveAccess" => self.request_from_pane(engine, PaneRequest::SensitiveContent),
             "openSettingsView" => self.open_settings_view(engine),
             "setAppChoice" => self.set_app_choice(engine, arg),
+            "setDefaultChoice" => self.set_default_choice(engine, arg),
             "turnOffApp" => self.turn_off_app(engine, arg),
             "undoTurnOff" => self.undo_turn_off(engine, arg),
             "turnOnApp" => self.turn_on_app(engine, arg),

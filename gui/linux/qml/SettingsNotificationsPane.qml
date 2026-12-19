@@ -120,6 +120,34 @@ SettingsPane {
         title: L10n.t("Apps")
         visible: pane.ready && pane.settings.appListSupported === true
 
+        // The default for apps: how notifications reach this computer from apps without a choice of their
+        // own, while the phone's apps do not all show banners by default.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.minimumHeight: 30
+            Layout.leftMargin: 6
+            Layout.rightMargin: 6
+            visible: typeof pane.settings.defaultChoice === "string"
+            spacing: 10
+
+            Text {
+                Layout.fillWidth: true
+                opacity: pane.settings.pcPermission === true ? 1 : 0.4
+                text: L10n.t("Default for Apps")
+                color: Theme.text
+                font.pixelSize: Theme.bodySize
+                elide: Text.ElideRight
+            }
+
+            NotificationChoiceButton {
+                choice: pane.settings.defaultChoice || "bannersAndList"
+                appName: L10n.t("Default for Apps")
+                offersOff: false
+                enabled: pane.settings.pcPermission === true && pane.settings.defaultPending !== true
+                onChosen: choice => EngineBridge.perform("notifications.setDefaultChoice", choice)
+            }
+        }
+
         Repeater {
             model: appModel
 

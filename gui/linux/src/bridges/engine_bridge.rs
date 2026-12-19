@@ -55,6 +55,8 @@ pub mod qobject {
         #[qproperty(bool, notifications_muted, cxx_name = "notificationsMuted")]
         #[qproperty(bool, phone_connected, cxx_name = "phoneConnected")]
         #[qproperty(bool, features_disabled, cxx_name = "featuresDisabled")]
+        #[qproperty(bool, needs_ltw_update, cxx_name = "needsLinkToWindowsUpdate")]
+        #[qproperty(bool, needs_app_update, cxx_name = "needsAppUpdate")]
         #[qproperty(i32, contacts_revision, cxx_name = "contactsRevision")]
         #[qproperty(i32, photos_revision, cxx_name = "photosRevision")]
         #[qproperty(i32, calls_revision, cxx_name = "callsRevision")]

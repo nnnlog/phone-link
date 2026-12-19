@@ -304,7 +304,7 @@ impl FileTransfer {
             share_toggle_shown: config.share_enabled && capable,
             share_enabled: data.share_enabled,
             offered_as_send_target: config.share_enabled && capable && data.share_enabled && phone_enabled,
-            folder_setting_shown: android && config.phone_to_pc_enabled && data.show_folder_setting,
+            folder_setting_shown: android && config.phone_to_pc_enabled,
             needs_permission: android && !data.files_permission_granted,
             received_files_folder: self.inner.folder(&data),
         })

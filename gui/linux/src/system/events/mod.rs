@@ -1,10 +1,11 @@
-//! The screen lock's changes and sleep and wake, as the engine's system events.
+//! The screen lock's changes and sleep and wake, as the engine's system events, and the session's idle
+//! state's changes, for mirroring's idle check.
 
 use std::sync::Arc;
 
 use phonelink_engine::api::engine::Engine;
 use phonelink_engine::engine::SystemEvent;
-use tracing::warn;
+use tracing::{debug, warn};
 use zbus::blocking::Proxy;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
@@ -24,10 +25,12 @@ mod tests;
 const SLEEP_DELAY_WHO: &str = "Phone Link";
 const SLEEP_DELAY_WHY: &str = "Stop connecting to the phone before sleep";
 
-/// Watches the screen lock and sleep for the engine, each on a thread of its own for as long as the
-/// app runs. Each watcher makes its own connection, and starts again with back-off when that
-/// connection ends or the watcher fails.
+/// Watches the screen lock, sleep and the session's idle state for the engine, each on a thread of its
+/// own for as long as the app runs. Each watcher makes its own connection, and starts again with
+/// back-off when that connection ends or the watcher fails.
 pub fn watch_system_events(engine: Arc<Engine>, desktop: Desktop) {
+    let idle_engine = engine.clone();
+    supervise("idle", move || watch_idle_hint(&idle_engine));
     let lock_engine = engine.clone();
     if desktop.sets_locked_hint() {
         let mut locked = None;
@@ -63,12 +66,16 @@ fn report_lock(engine: &Engine, last: &mut Option<bool>, now: bool) {
     *last = Some(now);
 }
 
+/// The session's own object: it announces changes there, not on the `auto` alias.
+fn session_path(bus: &zbus::blocking::Connection) -> zbus::Result<OwnedObjectPath> {
+    let id: String = endpoint_proxy(bus, &LOGIN1_SESSION_ENDPOINT)?.get_property("Id")?;
+    endpoint_proxy(bus, &LOGIN1_MANAGER_ENDPOINT)?.call("GetSession", &(id,))
+}
+
 /// Reports logind's `LockedHint` of the session and its changes.
 fn watch_locked_hint(engine: &Engine, locked: &mut Option<bool>) -> zbus::Result<()> {
     let bus = connect(Bus::System, Some(METHOD_TIMEOUT))?;
-    // The session announces changes on its own object, not on the `auto` alias.
-    let id: String = endpoint_proxy(&bus, &LOGIN1_SESSION_ENDPOINT)?.get_property("Id")?;
-    let path: OwnedObjectPath = endpoint_proxy(&bus, &LOGIN1_MANAGER_ENDPOINT)?.call("GetSession", &(id,))?;
+    let path = session_path(&bus)?;
     let changes = property_changes(&bus, LOGIN1, path.clone(), LOGIN1_SESSION)?;
     let session = uncached(&bus, LOGIN1, path, LOGIN1_SESSION)?;
 
@@ -78,6 +85,26 @@ fn watch_locked_hint(engine: &Engine, locked: &mut Option<bool>) -> zbus::Result
         match property_change(signal.body().deserialize()?, LOGIN1_SESSION, "LockedHint")? {
             PropertyChange::Changed(now) => report_lock(engine, locked, now),
             PropertyChange::Invalidated => report_lock(engine, locked, session.get_property("LockedHint")?),
+            PropertyChange::Unchanged => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// Tells mirroring's idle check when logind's `IdleHint` of the session changes; the check reads the
+/// new value itself (`SessionIdle`).
+fn watch_idle_hint(engine: &Arc<Engine>) -> zbus::Result<()> {
+    let bus = connect(Bus::System, Some(METHOD_TIMEOUT))?;
+    let changes = property_changes(&bus, LOGIN1, session_path(&bus)?, LOGIN1_SESSION)?;
+
+    for signal in changes {
+        match property_change::<bool>(signal.body().deserialize()?, LOGIN1_SESSION, "IdleHint")? {
+            PropertyChange::Changed(_) | PropertyChange::Invalidated => {
+                if let Err(e) = engine.clone().screen_mirroring().idle_inputs_changed() {
+                    debug!(error = %e, "the session's idle change was not passed on");
+                }
+            }
             PropertyChange::Unchanged => {}
         }
     }

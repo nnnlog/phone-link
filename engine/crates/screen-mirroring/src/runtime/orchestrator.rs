@@ -1,6 +1,6 @@
 //! The orchestrator workflow and the early launch.
 
-use super::{Inner, Out, PendingPhoneScreen, PhoneArgs, Scoped, Transaction, merged};
+use super::{Inner, Out, PendingPhoneScreen, PhoneArgs, Scoped, SetupFailure, Transaction, merged};
 use crate::errors::{code, launch_result_code, setup_code};
 use crate::gates::AppsFeatureType;
 use crate::machine::{Details, PhoneCommand, SessionCommand};
@@ -26,14 +26,17 @@ impl Inner {
         }
 
         debug!("orchestrator channel closed");
-        let mut st = self.state.lock_or_panic();
-        if st.orchestrator.as_ref().is_some_and(|c| Arc::ptr_eq(c, &channel)) {
-            st.orchestrator = None;
-            st.remote_started = false;
-        }
+        {
+            let mut st = self.state.lock_or_panic();
+            if st.orchestrator.as_ref().is_some_and(|c| Arc::ptr_eq(c, &channel)) {
+                st.orchestrator = None;
+                st.remote_started = false;
+            }
 
-        // No answer can come: a waiting resume ends as not resumable.
-        st.transactions.retain(|_, (kind, _)| *kind != Transaction::AppResumable);
+            // No answer can come: a waiting resume ends as not resumable.
+            st.transactions.retain(|_, (kind, _)| *kind != Transaction::AppResumable);
+        }
+        self.request_idle_check();
     }
 
     fn send_black_screen(&self, channel: &MessageChannel) {
@@ -65,6 +68,15 @@ impl Inner {
             scope::SET_LOCKED_STATE => self.on_set_locked_state(&m.body),
             scope::LAUNCH_NOTIFICATION_RESULT => self.notification_result(&m.body),
             scope::ACCESSIBILITY_SETTINGS => log_accessibility_settings(&body),
+            scope::DEFAULT_VIRTUAL_DISPLAY_SIZE => match wire::parse_default_virtual_display_size(&m.body) {
+                Ok(_) => debug!("defaultVirtualDisplaySize with no configuration waiting; dropped"),
+                Err(e) => warn!(error = %e, route = target, "malformed orchestrator message; dropped"),
+            },
+            // The Mac sizes its windows from the video; the phone's Compact size is not used.
+            scope::DEFAULT_APP_VIDEO_SIZE => match wire::parse_default_app_video_size(&m.body) {
+                Ok(size) => debug!(width = size.width, height = size.height, "phone's Compact app window size"),
+                Err(e) => warn!(error = %e, route = target, "malformed orchestrator message; dropped"),
+            },
             other => warn!(raw_target = other, "orchestrator message without a handler; dropped"),
         }
     }
@@ -158,19 +170,41 @@ impl Inner {
     }
 
     /// `requestSession` / `requestPhoneScreenSession` on `channel` (the orchestrator or early launch).
-    /// On the orchestrator the reply's layout follows the settings (*`layout_override`*); on the
-    /// early-launch channel it is the saved one.
+    /// On the orchestrator the reply's layout follows the settings (*`layout_override`*) and waits for
+    /// the display configuration; on the early-launch channel it is the saved one, sent at once.
     pub(super) fn request_session(self: &Arc<Self>, channel: &Arc<MessageChannel>, body: &Body) {
         let (Ok(package), Ok(transaction)) = (body.str("packageName"), body.str("transactionId")) else {
             return warn!("requestSession without packageName or transactionId; dropped");
         };
 
-        let on_orchestrator = self.state.lock_or_panic().orchestrator.as_ref().is_some_and(|o| Arc::ptr_eq(o, channel));
+        let (on_orchestrator, configuration) = {
+            let st = self.state.lock_or_panic();
+            let is = |c: &Option<Arc<MessageChannel>>| c.as_ref().is_some_and(|c| Arc::ptr_eq(c, channel));
+            let configuring = is(&st.configuring);
+            (is(&st.orchestrator) || configuring, configuring.then(|| st.setup.clone()))
+        };
+        // The configuration runs inside the set-up; a release cancelled it in the meantime.
+        let wait = match configuration {
+            Some(None) => return debug!("requestSession while a release cancels the set-up; dropped"),
+            Some(Some(setup)) => Some(setup),
+            None => None,
+        };
+
         let existing = (package == PHONE_SCREEN_PACKAGE)
             .then(|| Self::find_package(&self.state.lock_or_panic(), PHONE_SCREEN_PACKAGE))
             .flatten();
         if let Some(id) = existing {
-            return self.raise_phone_screen(channel, &id, &transaction, on_orchestrator);
+            let Some(setup) = wait else {
+                return self.raise_phone_screen(channel, &id, &transaction, on_orchestrator);
+            };
+            let (me, channel) = (self.clone(), channel.clone());
+            self.spawn(async move {
+                match setup.await {
+                    Ok(()) => me.raise_phone_screen(&channel, &id, &transaction, true),
+                    Err(failure) => me.phone_initiated_failed(&id, &failure),
+                }
+            });
+            return;
         }
 
         let mut out = Out::default();
@@ -185,11 +219,41 @@ impl Inner {
             id
         };
         self.flush(out);
+        self.spawn_launch(id.clone(), false);
 
         let saved = if package == PHONE_SCREEN_PACKAGE { 0 } else { self.package(&package).screen_layout };
-        let body = wire::request_session_result(&id, &transaction, false, self.reply_layout(on_orchestrator, saved));
-        send_request_session_result(channel, &body);
-        self.spawn_launch(id, false);
+        let Some(setup) = wait else {
+            let layout = self.reply_layout(on_orchestrator, saved);
+            return send_request_session_result(
+                channel,
+                &wire::request_session_result(&id, &transaction, false, layout),
+            );
+        };
+        let (me, channel) = (self.clone(), channel.clone());
+        self.spawn(async move {
+            match setup.await {
+                Ok(()) => {
+                    let layout = me.reply_layout(true, saved);
+                    send_request_session_result(
+                        &channel,
+                        &wire::request_session_result(&id, &transaction, false, layout),
+                    );
+                }
+                Err(failure) => me.phone_initiated_failed(&id, &failure),
+            }
+        });
+    }
+
+    /// The display configuration the reply to the phone's request for window `id` waited for failed: no
+    /// reply goes out, and the window shows the failure: 49 when the phone did not acknowledge the
+    /// configuration, else the set-up's code.
+    fn phone_initiated_failed(&self, id: &str, failure: &SetupFailure) {
+        let code = match failure {
+            SetupFailure::Unacknowledged(_) => code::MESSAGE_CHANNEL_TIMED_OUT,
+            other => setup_code(other.code(), self.values().is_ok_and(|v| v.ice_support())),
+        };
+        info!(session = id, code, "requestSessionResult not sent; the display configuration failed");
+        self.session_command(id, SessionCommand::AppLaunchError, Some(Details::Error { code }));
     }
 
     /// The phone shows the phone screen: the open window `id` is raised as a launch of it would, and

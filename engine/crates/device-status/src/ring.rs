@@ -3,8 +3,9 @@
 //!
 //! The request is a `/DeviceResourceManager` `UPDATE` addressed by the type `RING_MY_PHONE`, path
 //! `/ringmyphone`, whose payload is a `RingMyPhoneRequestMessage`. The control counts down 20 s
-//! whatever the request's outcome; only a stop that fails brings the ringing state back. The
-//! reply's `RingMyPhoneResponseStatus` is logged and changes nothing.
+//! whatever the request's outcome, unless the phone's status push reports it stopped ringing; only a
+//! stop that fails brings the ringing state back. The reply's `RingMyPhoneResponseStatus` is logged
+//! and changes nothing.
 //! The feature handle ([`super::DeviceStatus`]) owns the per-phone state and the countdown.
 
 use std::time::Duration;
@@ -14,6 +15,7 @@ use tracing::{info, warn};
 
 use phonelink_app::phone_record::status_capability as sc;
 use phonelink_app::{AppResponse, DrmAppRequest, PhoneRecord, RequestOptions};
+use phonelink_core::flags::BoolFlag;
 use phonelink_proto::platform_sdk::v1::{ProtoDeviceResourceRequestType, ProtoDeviceResourceType};
 use phonelink_proto::ring_my_phone::v1::{
     RingMyPhoneRequestMessage, RingMyPhoneRequestType, RingMyPhoneResponseMessage, RingMyPhoneResponseStatus,
@@ -23,6 +25,9 @@ use phonelink_proto::ring_my_phone::v1::{
 pub const TRIGGER: &str = "ToggleRingMyPhoneIndicator";
 /// `ypScenarioId` of both requests.
 pub const SCENARIO: &str = "SendRingMyPhoneRequest";
+
+/// The remote flag that turns the ring control on; off when not served.
+pub const OPTION: BoolFlag = BoolFlag::on_read("EnableRingMyPhonePL", false);
 
 /// What the ring control shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,9 +60,9 @@ pub enum RingRequest {
 
 /// The ring control exists for `record`.
 ///
-/// The phone can ring (its last `connect` reply said so), the option is on, the phone is Android
-/// with the device action strip (`DeviceActionIndicator`), and it belongs to the enrolled account
-/// (`in_account`).
+/// The phone can ring (its last `connect` reply said so), the option ([`OPTION`]) is on, the phone is
+/// Android with the device action strip (`DeviceActionIndicator`), and it belongs to the enrolled
+/// account (`in_account`).
 pub fn exists(record: &PhoneRecord, option_on: bool, in_account: bool) -> bool {
     record.ring_my_phone_capable
         && option_on

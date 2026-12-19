@@ -297,11 +297,12 @@ async fn a_tag_8_push_replaces_the_status_of_the_phone_it_arrived_from() {
 #[tokio::test(start_paused = true)]
 async fn an_ok_status_without_info_shows_nothing_from_cdeh() {
     let sw = StatusWorld::new(phone_item());
+    sw.phone_answers_pulls(PAGE_STATUS_VECTOR.to_vec());
     let ds = sw.install();
     sw.w.connect_phone().await;
     settle().await;
 
-    sw.phone_publishes(8, "m-1", PAGE_STATUS_VECTOR.to_vec()).await;
+    // The pull fills only the CDEH model (a push would fill Phone Link's too).
     let shown = ds.status(&phone_id());
     assert!(matches!(shown.cellular, CellularItem::Bars { level: 4, max: 5, .. }));
     assert_eq!(shown.do_not_disturb.map(|c| c.shown), Some(DndShown::Status { status: 1, on: false }));

@@ -53,5 +53,6 @@ message AppContextResponseMessage {
   continuity.v1.AppContextResponseStatus status = 1;
   continuity.v1.AppContextMetadata metadata = 2;
   repeated continuity.v1.AppContextSync items = 3;
+  bool has_more_items = 4;
 }
 

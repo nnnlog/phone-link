@@ -2,7 +2,6 @@ use super::*;
 use phonelink_core::edge::testing::ManualClock;
 use phonelink_core::types::Environment;
 use phonelink_features::shared::db::StoreLocation;
-use phonelink_features::shared::notifier::testing::RecordingNotifier;
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -10,16 +9,15 @@ use std::time::Duration;
 fn bare_inner(runtime: Handle) -> Arc<PhotosInner> {
     Arc::new(PhotosInner {
         config: PhotosConfig::default(),
+        flags: phonelink_core::flags::Flags::default(),
         app: Weak::new(),
         clock: Arc::new(ManualClock::fixed()),
-        notifier: RecordingNotifier::new(),
         stores: PhoneStores::new(StoreLocation::Memory, store::FEATURE, store::MIGRATIONS),
         phones: Mutex::new(HashMap::new()),
         last_view: Mutex::new(None),
         events: broadcast::channel(16).0,
         runtime,
         shutdown: CancellationToken::new(),
-        new_photo_gate: OnceLock::new(),
     })
 }
 
@@ -75,6 +73,5 @@ fn save_as_names() {
 #[test]
 fn config_validation() {
     assert!(validate_config(&PhotosConfig::default()).is_ok());
-    assert!(validate_config(&PhotosConfig { auto_hydrated_thumbnails_count: -1, ..Default::default() }).is_err());
     assert!(validate_config(&PhotosConfig { full_concurrency: 0, ..Default::default() }).is_err());
 }

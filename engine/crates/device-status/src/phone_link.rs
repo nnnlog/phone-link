@@ -1,8 +1,9 @@
 //! Phone Link's contract.
 //!
 //! It covers the `deviceStatus` content processor, the `SyncDeviceStatus` connect provider and its
-//! sync request, the commands, the notifications-sync permission request, and the reset of the
-//! recorded Wi-Fi state after a failed App request.
+//! sync request, the commands, the notifications-sync permission request, the reset of the
+//! recorded Wi-Fi state after a failed App request, and what the status push writes into this
+//! model (the push itself is received by [`cdeh`](super::cdeh)).
 //!
 //! The model they write is the phone
 //! record's [`StatusKeys`](phonelink_app::StatusKeys).
@@ -22,6 +23,9 @@ use phonelink_app::{
 };
 use phonelink_core::codec::valueset::{Value, ValueSet};
 use phonelink_core::types::{DcgClient, TraceContext};
+use phonelink_proto::device_info::v1::DeviceStatus;
+
+use super::Inner;
 
 /// The `contentType` of status content and of the sync request.
 pub const CONTENT_TYPE: &str = "deviceStatus";
@@ -259,6 +263,55 @@ impl RequestObserver for WifiStateReset {
             debug!(route, outcome = ?response.outcome, "App request failed; the recorded Wi-Fi state is reset to unknown");
         } else {
             warn!(%phone, "Wi-Fi state not reset; the phone has no record");
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The status push
+// ------------------------------------------------------------------------------------------------
+
+/// The keys a status push writes into the Phone Link model, as a `deviceStatus` item carries them.
+///
+/// Each value read from `info` — a field the phone left out as its proto3 default — and the DND rule
+/// flag only when present. `network_data_type`, `network_type` and `is_connection_metered` are not
+/// read.
+pub fn push_keys(info: &DeviceStatus) -> ValueSet {
+    let keys = ValueSet::new()
+        .with("batteryPercent", info.battery_percent)
+        .with("batteryCharging", info.battery_charging)
+        .with("batteryPowersave", info.battery_power_save)
+        .with("bluetoothState", info.bluetooth_state)
+        .with("doNotDisturbStatus", info.do_not_disturb_status)
+        .with("networkOperator", info.network_operator.clone())
+        .with("networkSignalStrength", info.network_signal_strength)
+        .with("networkSignalStrengthMax", info.network_signal_strength_max)
+        .with("mobileDataStatus", info.mobile_data_status)
+        .with("syncOverMeteredConnection", info.sync_over_metered_connection)
+        .with("ringerMode", info.ringer_mode)
+        .with("wifiSignalLevel", info.wifi_signal_level)
+        .with("wifiState", info.wifi_state)
+        .with("airplaneMode", info.airplane_mode);
+    match info.do_not_disturb_rule_enabled {
+        Some(enabled) => keys.with("doNotDisturbRuleEnabled", enabled),
+        None => keys,
+    }
+}
+
+impl Inner {
+    /// An `OK` status push with `info` from `phone`: when `phone` is the selected phone, its values
+    /// are written into the Phone Link model ([`push_keys`], adding their capability bits), and a
+    /// `ring_my_phone_stopped` of `true` ends the phone's ring. A push from any other phone leaves
+    /// both alone.
+    pub(crate) fn apply_phone_link_push(&self, phone: &DcgClient, info: &DeviceStatus) {
+        let keys = push_keys(info);
+        let written = self.env.app.update_record_for(phone, |r| r.status_capabilities |= r.status_keys.apply(&keys));
+        if written.is_none() {
+            debug!(%phone, "device-status push not from the selected phone; Phone Link model not written");
+            return;
+        }
+        if info.ring_my_phone_stopped == Some(true) {
+            self.phone_reported_stop(phone);
         }
     }
 }

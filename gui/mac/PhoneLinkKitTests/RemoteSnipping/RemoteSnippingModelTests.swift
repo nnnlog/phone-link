@@ -21,15 +21,13 @@ import PhoneLinkEngine
         applicable: Bool = true,
         enabled: Bool = true,
         needsPermission: Bool = false,
-        requesting: Bool = false,
-        covers: Bool = true
+        requesting: Bool = false
     ) -> RemoteSnippingSettings {
         RemoteSnippingSettings(
             applicable: applicable,
             enabled: enabled,
             needsPermission: needsPermission,
-            requestingPermission: requesting,
-            coversPhotosNotifications: covers
+            requestingPermission: requesting
         )
     }
 
@@ -37,16 +35,14 @@ import PhoneLinkEngine
         hub.postStarted()
         #expect(model.settings == nil)
         #expect(!model.showsToggle)
-        #expect(model.photosNotificationsApply)
 
         api.update { $0.settings = .success(Self.settings()) }
         hub.postStarted()
         #expect(model.showsToggle && model.getsNotifications && !model.needsPermission)
-        #expect(!model.photosNotificationsApply)
 
-        api.update { $0.settings = .success(Self.settings(needsPermission: true, covers: false)) }
+        api.update { $0.settings = .success(Self.settings(needsPermission: true)) }
         hub.post(.remoteSnipping(change: .settingsChanged))
-        #expect(model.needsPermission && model.photosNotificationsApply)
+        #expect(model.needsPermission)
 
         api.update { $0.settings = .success(Self.settings(applicable: false)) }
         hub.post(.resync(feature: .remoteSnipping))

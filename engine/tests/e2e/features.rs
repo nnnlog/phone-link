@@ -54,9 +54,13 @@ fn answer(msg: &TransportMessage) -> Option<TransportMessage> {
     match (msg.message_type, msg.route()) {
         (MessageType::Platform, Some("/SessionValidation")) => {
             let response = psdk::ProtoPlatformSessionValidationResponse {
-                platform_capabilities: vec![psdk::ProtoPlatformCapabilities::SessionValidation as i32],
+                // Validates without granting the persistent messaging channel.
+                platform_capabilities: vec![
+                    psdk::ProtoPlatformCapabilities::SessionValidation as i32,
+                    psdk::ProtoPlatformCapabilities::NanoTransportPreference as i32,
+                ],
                 persistent_messaging_channel_version: 0,
-                nano_transport_preference_version: 0,
+                nano_transport_preference_version: 3,
             };
             Some(platform_response(msg, header::CONTENT_TYPE_BINARY, response.encode_to_vec()))
         }

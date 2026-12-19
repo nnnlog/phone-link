@@ -1,4 +1,4 @@
-//! What the feature listens to: the phone record, the sessions, the device list.
+//! What the feature listens to: the phone record, the sessions, the device list, the remote flags.
 
 use super::{DeviceStatusEvent, Inner, PhoneState, Prompt, Seen, cdeh, key, select};
 use phonelink_app::{AppEvent, PhoneRecord};
@@ -82,6 +82,23 @@ impl Inner {
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        // The ring control exists only while its remote flag is on: a new configuration re-reads the
+        // selected phone's status.
+        let mut flag_changes = self.env.edges.flags.subscribe();
+        let (weak, shutdown) = (self.weak.clone(), self.shutdown.clone());
+        self.runtime.spawn(async move {
+            loop {
+                let changed = tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    changed = flag_changes.changed() => changed,
+                };
+                let (Ok(()), Some(inner)) = (changed, weak.upgrade()) else { break };
+                if let Some(phone) = inner.env.app.selected_phone() {
+                    inner.changed(&phone);
                 }
             }
         });

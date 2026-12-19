@@ -35,6 +35,9 @@ pub enum ServiceRequestStatus {
     ClientError,
     // Local conditions.
     InternetError,
+    /// The resilience policy's total or attempt timeout ended the call.
+    RequestTimeout,
+    /// The caller cancelled the call, or the reply body did not arrive within the HTTP client's bound.
     Cancelled,
     BrokenCircuit,
     AccessTokenRetrievalError,
@@ -131,8 +134,11 @@ pub enum TransportCause {
     /// or the failure's cause chain holds a network that is down or unreachable, an unreachable
     /// host, or an aborted or reset connection ([`net::is_internet_cause`]).
     Internet,
-    /// The request timed out — `Cancelled`.
+    /// The HTTP client's own bound on the request elapsed (for a DCG REST call, reading the reply
+    /// body) — `Cancelled`.
     TimedOut,
+    /// The resilience policy's total or attempt timeout ended the call — `RequestTimeout`.
+    PolicyTimeout,
     /// Anything else, e.g. a reply that broke off without one of the causes above — no status.
     Other,
 }
@@ -175,8 +181,8 @@ pub enum RestError {
     /// A non-2xx reply, mapped to a [`ServiceRequestStatus`].
     #[error("{} answered HTTP {} ({:?}, code {:?})", .0.call, .0.http_status, .0.status, .0.code())]
     Status(Box<ServiceFailure>),
-    /// No HTTP reply, or one whose body could not be read: `cause` is `InternetError`, `Cancelled`
-    /// or no status ([`TransportCause`]). The device's reported connectivity plays no part.
+    /// No HTTP reply, or one whose body could not be read: `cause` is `InternetError`,
+    /// `RequestTimeout`, `Cancelled` or no status ([`TransportCause`]). The device's reported connectivity plays no part.
     #[error("{call}: transport failure ({cause:?}): {detail}")]
     Transport { call: &'static str, cause: TransportCause, detail: String },
     /// A 2xx reply whose body breaks the contract.
@@ -215,7 +221,8 @@ impl RestError {
     }
 
     /// The mapped status of a non-2xx reply; for a transport failure `InternetError` when its cause
-    /// is the network and `Cancelled` when it timed out; `BrokenCircuit` for an open circuit.
+    /// is the network, `RequestTimeout` when the resilience policy timed it out and `Cancelled` when
+    /// the HTTP client's bound did; `BrokenCircuit` for an open circuit.
     pub fn status(&self) -> Option<ServiceRequestStatus> {
         match self {
             RestError::Status(f) => Some(f.status),
@@ -223,6 +230,9 @@ impl RestError {
                 Some(ServiceRequestStatus::BrokenCircuit)
             }
             RestError::Transport { cause: TransportCause::Internet, .. } => Some(ServiceRequestStatus::InternetError),
+            RestError::Transport { cause: TransportCause::PolicyTimeout, .. } => {
+                Some(ServiceRequestStatus::RequestTimeout)
+            }
             RestError::Transport { cause: TransportCause::TimedOut, .. } => Some(ServiceRequestStatus::Cancelled),
             _ => None,
         }

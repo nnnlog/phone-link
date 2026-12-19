@@ -4,10 +4,10 @@ use super::{Inner, Out, PhoneArgs, State};
 use crate::ScreenMirroringEvent;
 use crate::errors::{code, phone_error_code};
 use crate::machine::{Details, PhoneCommand, PhoneState, SessionCommand, WindowState, phone_next};
-use crate::session::Session;
+use crate::session::{BackState, Session};
 use crate::wire::LockedState;
 use phonelink_core::sync::MutexExt;
-use tracing::info;
+use tracing::{debug, info};
 
 impl Inner {
     pub(super) fn flush(&self, out: Out) {
@@ -25,6 +25,12 @@ impl Inner {
         }
         if let Some((key, index)) = out.notification {
             self.open_pending_notification(key, index);
+        }
+        for package in out.back_takeover {
+            self.close_back_takeover(&package);
+        }
+        if out.idle_check {
+            self.request_idle_check();
         }
     }
 
@@ -51,6 +57,11 @@ impl Inner {
         f: impl FnOnce(&mut super::super::machine::SessionMachine) -> bool,
     ) -> bool {
         let Some(s) = st.sessions.get_mut(id) else { return false };
+        let relaunch = matches!(command, SessionCommand::RelaunchApp | SessionCommand::RelaunchAll);
+        if relaunch && s.back == BackState::Committed {
+            debug!(session = id, ?command, "relaunch of a window the Back takeover closes; ignored");
+            return false;
+        }
         let from = s.machine.state;
         if !f(&mut s.machine) {
             return false;
@@ -58,6 +69,9 @@ impl Inner {
 
         s.epoch += 1;
         s.state_changed();
+        if relaunch {
+            s.begin_relaunch();
+        }
         let state = s.machine.state;
         let phone_screen = s.is_phone_screen();
         if let Some(d) = &s.drag {
@@ -69,6 +83,9 @@ impl Inner {
         out.changed.push(id.to_string());
         if matches!(state, WindowState::Loading | WindowState::ConnectionUnstable) {
             out.session_watch.push((id.to_string(), s.epoch));
+        }
+        if !phone_screen && !s.pc_initiated && matches!(state, WindowState::Connected | WindowState::Closed) {
+            out.back_takeover.push(s.package.clone());
         }
         if phone_screen {
             Self::phone_screen_active(st, state == WindowState::Connected, out);
@@ -175,6 +192,7 @@ impl Inner {
 
         st.phone_epoch += 1;
         out.events.push(ScreenMirroringEvent::Changed);
+        out.idle_check |= next != from;
         if matches!(next, PhoneState::Connecting | PhoneState::ConnectionUnstable) {
             out.phone_watch = Some(st.phone_epoch);
         }

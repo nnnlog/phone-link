@@ -27,7 +27,6 @@ fn state(reached: Reached) -> PhotosState {
         full_access_reminder: false,
         deletion_allowed: reached >= Reached::DeleteAvailable,
         delete_available: reached >= Reached::DeleteAvailable,
-        new_photo_notifications: false,
         syncing: false,
         up_to_date: true,
         last_sync_ms: None,

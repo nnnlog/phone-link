@@ -128,6 +128,8 @@ pub enum MirrorErrorKind {
     LaunchFailed,
     PermissionOff,
     Disconnected,
+    /// The computer was idle for its display-off time: streaming paused (its button resumes, as Connect).
+    StreamingPaused,
     TimedOut,
     CannotConnectDirectly,
     PhoneUnreachable,

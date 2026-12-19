@@ -40,7 +40,7 @@ pub fn permission_transaction(permission: &str, transaction_id: &str) -> Vec<u8>
 }
 
 /// `/mirror/phone/config` values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigValues {
     pub max_main_display_fps: i64,
     pub apps_feature_type: i64,
@@ -49,6 +49,11 @@ pub struct ConfigValues {
     pub dpi: i64,
     pub host_display_width: i64,
     pub host_display_height: i64,
+    /// The display's physical pixels per inch; 0 when unknown, which the phone ignores.
+    pub host_display_ppi: i64,
+    /// New for every send; the phone's `defaultVirtualDisplaySize` answer carries it back.
+    pub transaction_id: String,
+    pub free_form_enabled: bool,
 }
 
 pub fn config(c: &ConfigValues) -> Vec<u8> {
@@ -60,6 +65,9 @@ pub fn config(c: &ConfigValues) -> Vec<u8> {
         .num("dpi", c.dpi)
         .num("hostDisplayWidth", c.host_display_width)
         .num("hostDisplayHeight", c.host_display_height)
+        .num("hostDisplayPpi", c.host_display_ppi)
+        .str("transactionId", &c.transaction_id)
+        .bool("freeFormEnabled", c.free_form_enabled)
         .bytes()
 }
 
@@ -159,17 +167,25 @@ pub struct LayoutDisplay {
     pub dpi: i64,
     pub host_display_width: i64,
     pub host_display_height: i64,
+    /// Written only when known.
+    pub host_display_ppi: Option<i64>,
 }
 
 pub fn request_screen_layout(layout: i32, transaction_id: &str, display: Option<LayoutDisplay>) -> Vec<u8> {
     let o = strict().num("targetScreenLayout", layout.into()).str("transactionId", transaction_id);
     let o = match display {
-        Some(d) => o
-            .num("width", d.width)
-            .num("height", d.height)
-            .num("dpi", d.dpi)
-            .num("hostDisplayWidth", d.host_display_width)
-            .num("hostDisplayHeight", d.host_display_height),
+        Some(d) => {
+            let o = o
+                .num("width", d.width)
+                .num("height", d.height)
+                .num("dpi", d.dpi)
+                .num("hostDisplayWidth", d.host_display_width)
+                .num("hostDisplayHeight", d.host_display_height);
+            match d.host_display_ppi {
+                Some(ppi) => o.num("hostDisplayPpi", ppi),
+                None => o,
+            }
+        }
         None => o,
     };
     o.bytes()

@@ -10,6 +10,7 @@ use phonelink_engine::app::ConnectKind;
 use phonelink_engine::app::consts::permission;
 use phonelink_engine::codec::valueset::{self, ValueSet};
 use phonelink_engine::features::photos::{PhotosEvent, capability};
+use serde_json::json;
 use support::*;
 
 fn ok() -> ValueSet {
@@ -102,16 +103,21 @@ async fn pending_without_checksums_needs_thumbnail_and_same_time() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn requested_ids_follow_auto_hydrated_thumbnails_count() {
-    let world = world_with(PhotosConfig { auto_hydrated_thumbnails_count: 2, ..Default::default() }, None);
+async fn requested_ids_follow_the_served_inline_thumbnail_count() {
+    let world = world_serving(vec![("AutoHydratedThumbnailsCount", json!(2))]);
     let answer = world.inbound(media_info(Some("s"), metadata(&[9, 8, 7], &[1, 2, 3], None, None))).await;
     assert_eq!(answer.i64_array("mediaIds"), Some(&[9i64, 8, 7][..]));
     assert_eq!(answer.i64_array("mediaRequestedIds"), Some(&[9i64, 8][..]));
     assert_eq!(answer.i32("itemCount"), Some(3));
 
-    let world = world_with(PhotosConfig { media_optimized_thumbnails: true, ..Default::default() }, None);
+    let world = world_serving(vec![("MediaOptimizedThumbnails", json!(true))]);
     let answer = world.inbound(media_info(Some("s"), metadata(&[9, 8, 7], &[1, 2, 3], None, None))).await;
-    assert_eq!(answer.i64_array("mediaRequestedIds"), Some(&[][..]), "media_optimized_thumbnails off: none inline");
+    assert_eq!(answer.i64_array("mediaRequestedIds"), Some(&[][..]), "optimized thumbnails: none inline");
+
+    // A negative count asks for none.
+    let world = world_serving(vec![("AutoHydratedThumbnailsCount", json!(-1))]);
+    let answer = world.inbound(media_info(Some("s"), metadata(&[9, 8, 7], &[1, 2, 3], None, None))).await;
+    assert_eq!(answer.i64_array("mediaRequestedIds"), Some(&[][..]));
 }
 
 #[tokio::test(start_paused = true)]

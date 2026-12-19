@@ -61,6 +61,22 @@ fn per_app_bodies_as_the_peer_writes_them() {
     assert_eq!(disconnecting_result("t"), br#"{"transactionId":"t"}"#);
     assert_eq!(request_move_to_vd_result(true, "t"), br#"{"result":true,"transactionId":"t"}"#);
     assert_eq!(request_screen_layout(2, "t", None), br#"{"targetScreenLayout":2,"transactionId":"t"}"#);
+    let display = LayoutDisplay {
+        width: 0,
+        height: 0,
+        dpi: 0,
+        host_display_width: 0,
+        host_display_height: 0,
+        host_display_ppi: None,
+    };
+    assert_eq!(
+        request_screen_layout(2, "t", Some(display)),
+        br#"{"targetScreenLayout":2,"transactionId":"t","width":0,"height":0,"dpi":0,"hostDisplayWidth":0,"hostDisplayHeight":0}"#
+    );
+    assert!(
+        request_screen_layout(2, "t", Some(LayoutDisplay { host_display_ppi: Some(110), ..display }))
+            .ends_with(br#""hostDisplayHeight":0,"hostDisplayPpi":110}"#)
+    );
 
     // An astral character is two UTF-16 escapes; `"` and `+` are escaped too.
     let mut s = String::new();
@@ -78,12 +94,15 @@ fn orchestrator_and_permission_bodies() {
         dpi: 192,
         host_display_width: 2880,
         host_display_height: 1800,
+        host_display_ppi: 0,
+        transaction_id: "t-1".into(),
+        free_form_enabled: false,
     };
 
     assert_eq!(
-            config(&c),
-            br#"{"maxMainDisplayFps":0,"appsFeatureType":2,"width":2880,"height":1700,"dpi":192,"hostDisplayWidth":2880,"hostDisplayHeight":1800}"#
-        );
+        config(&c),
+        br#"{"maxMainDisplayFps":0,"appsFeatureType":2,"width":2880,"height":1700,"dpi":192,"hostDisplayWidth":2880,"hostDisplayHeight":1800,"hostDisplayPpi":0,"transactionId":"t-1","freeFormEnabled":false}"#
+    );
     assert_eq!(
         launch_app(PHONE_SCREEN_PACKAGE, "s", 0, None, 3),
         br#"{"packageName":"yourphone.phonescreen","sessionId":"s","targetScreenLayout":0,"flags":3}"#
@@ -135,4 +154,55 @@ fn inbound_parsing_defaults_and_unknowns() {
 
     let r = parse_notification_result(br#"{"launchResult":1.0,"key":"k"}"#).unwrap();
     assert_eq!((r.launch_result, r.key.as_deref(), r.transaction_id), (1, Some("k"), None));
+}
+
+#[test]
+fn a_display_size_answer_needs_its_transaction_and_reads_missing_numbers_as_zero() {
+    let r = parse_default_virtual_display_size(
+        br#"{"width":1920,"height":1080.7,"dpi":320,"hostDisplayWidth":2880,"transactionId":"t","freeFormEnabled":false}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        r,
+        DefaultVirtualDisplaySize {
+            transaction_id: "t".into(),
+            free_form_enabled: Some(false),
+            width: 1920,
+            height: 1080,
+            dpi: 320,
+            host_display_width: 2880,
+            host_display_height: 0,
+            host_display_ppi: 0,
+        }
+    );
+    assert_eq!(parse_default_virtual_display_size(br#"{"transactionId":"t"}"#).unwrap().free_form_enabled, None);
+    assert_eq!(parse_default_virtual_display_size(br#"{"width":5e9,"transactionId":"t"}"#).unwrap().width, i32::MAX);
+
+    for bad in [
+        &br#"{"width":1}"#[..],
+        br#"{"transactionId":""}"#,
+        br#"{"transactionId":7}"#,
+        br#"{"transactionId":"t","freeFormEnabled":"false"}"#,
+        br#"{"transactionId":"t","dpi":"320"}"#,
+    ] {
+        assert!(parse_default_virtual_display_size(bad).is_err(), "{} should be refused", String::from_utf8_lossy(bad));
+    }
+}
+
+#[test]
+fn a_compact_app_size_needs_three_positive_int32_numbers() {
+    assert_eq!(
+        parse_default_app_video_size(br#"{"compactLayoutSize":{"width":1080,"height":2340.9,"dpi":420}}"#).unwrap(),
+        AppVideoSize { width: 1080, height: 2340, dpi: 420 }
+    );
+    for bad in [
+        &br#"{}"#[..],
+        br#"{"compactLayoutSize":[1080,2340,420]}"#,
+        br#"{"compactLayoutSize":{"width":1080,"height":2340}}"#,
+        br#"{"compactLayoutSize":{"width":0,"height":2340,"dpi":420}}"#,
+        br#"{"compactLayoutSize":{"width":1080,"height":3e9,"dpi":420}}"#,
+        br#"{"compactLayoutSize":{"width":"1080","height":2340,"dpi":420}}"#,
+    ] {
+        assert!(parse_default_app_video_size(bad).is_err(), "{} should be refused", String::from_utf8_lossy(bad));
+    }
 }

@@ -29,7 +29,8 @@ pub struct StatusChanges {
 /// Every writer goes through the phone record, so they apply in arrival order: inbound dispatch on
 /// every phone-content payload ([`StatusKeys::record`]), `deviceStatus` items and the `connect`
 /// reply ([`PhoneRecord::apply_device_status_item`],
-/// [`PhoneRecord::apply_device_status_connect_reply`]), `phoneCommand` type 0
+/// [`PhoneRecord::apply_device_status_connect_reply`]), the selected phone's device-status push
+/// ([`StatusKeys::apply`] with the push's values), `phoneCommand` type 0
 /// (`sync_over_metered_connection`), and the reset after a failed App request
 /// ([`StatusKeys::reset_wifi_state`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

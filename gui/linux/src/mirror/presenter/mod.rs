@@ -1,5 +1,6 @@
 //! The mirroring presenter: each window's video decoded to the picture it paints, the primary screen's
-//! values the phone is told, the Caps Lock state, and each mirrored app's audio played.
+//! values the phone is told, the Caps Lock state, whether the session is idle, and each mirrored app's
+//! audio played.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -7,12 +8,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
+use phonelink_core::edge::EdgeError;
 use phonelink_core::sync::MutexExt;
 use phonelink_screen_mirroring::MirrorPresenter;
 use phonelink_screen_mirroring::edge::{AudioStreamFormat, DisplayGeometry};
 
 use super::{caps_lock_lit, decode_access_unit};
 use crate::audio::{self, Player};
+use crate::edges::unexpected;
+use crate::system::SessionIdle;
 
 /// A decoded picture of a window's video, in RGBA.
 pub struct Frame {
@@ -90,6 +94,17 @@ pub struct LinuxMirrorPresenter {
     keyboard_caps_lock: AtomicBool,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
     players: Mutex<HashMap<String, Player>>,
+    idle: SessionIdle,
+}
+
+/// The idle check's answer for logind's `IdleHint` read as `hint`: idle is no time left, not idle an
+/// unknown time left, and a session not read a failure.
+fn idle_time_left(hint: zbus::Result<bool>) -> Result<Option<i64>, EdgeError> {
+    match hint {
+        Ok(true) => Ok(Some(0)),
+        Ok(false) => Ok(None),
+        Err(e) => Err(unexpected(format!("the session's IdleHint was not read: {e}"))),
+    }
 }
 
 /// The app's one presenter.
@@ -168,6 +183,12 @@ impl MirrorPresenter for LinuxMirrorPresenter {
     /// The keyboards' Caps Lock light when the computer has one, else what the windows saw of the key.
     fn caps_lock(&self) -> bool {
         caps_lock_lit().unwrap_or_else(|| self.keyboard_caps_lock.load(Ordering::Relaxed))
+    }
+
+    /// logind's `IdleHint` of the session: the desktop decides by its own idle policy when the session
+    /// is idle, so the time left is known only once it is.
+    fn idle_time_left(&self) -> Result<Option<i64>, EdgeError> {
+        idle_time_left(self.idle.idle())
     }
 
     fn video_frame(&self, session_id: String, data: Vec<u8>, _keyframe: bool) -> bool {

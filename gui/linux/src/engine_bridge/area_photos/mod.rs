@@ -1,8 +1,7 @@
 //! Photos and apps: the phone's recent photos (the grid and its selection, the viewer, the file
 //! actions — open, open with, copy, save, drag out — delete, the photo permission requests and the
-//! Photos settings), new-photo notifications (the photos feature's own and the phone's new-photo
-//! notifications, which open the photo in the default viewer), and the phone's apps (recent apps,
-//! favorites, every app, search, icons, stored names).
+//! Photos settings), the phone's new-photo notifications (which open the photo in the default
+//! viewer), and the phone's apps (recent apps, favorites, every app, search, icons, stored names).
 //!
 //! `query` names: `photos`, `apps`, `appIcon`, `photos.*`, `apps.*`, `snipping.*`.
 //! `perform` names: `photos.*`, `apps.*`, `snipping.*`.

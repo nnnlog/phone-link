@@ -60,9 +60,13 @@ fn answer(msg: &TransportMessage) -> Option<TransportMessage> {
     match (msg.message_type, msg.route()) {
         (MessageType::Platform, Some("/SessionValidation")) => {
             let response = psdk::ProtoPlatformSessionValidationResponse {
-                platform_capabilities: vec![psdk::ProtoPlatformCapabilities::SessionValidation as i32],
+                // Validates without granting the persistent messaging channel.
+                platform_capabilities: vec![
+                    psdk::ProtoPlatformCapabilities::SessionValidation as i32,
+                    psdk::ProtoPlatformCapabilities::NanoTransportPreference as i32,
+                ],
                 persistent_messaging_channel_version: 0,
-                nano_transport_preference_version: 0,
+                nano_transport_preference_version: 3,
             };
             Some(platform_response(msg, header::CONTENT_TYPE_BINARY, response.encode_to_vec()))
         }
@@ -160,7 +164,11 @@ async fn pc_brings_up_the_phone_session_and_answers_the_phone() {
         assert_eq!(sv.message_type, MessageType::Platform);
         assert_eq!(sv.headers.get(header::MS_CONTENT_TYPE), Some(header::CONTENT_TYPE_BINARY));
         assert_eq!(sv.headers.get(header::REJECTION_VERSION), Some("1"));
-        assert_eq!(sv.payload, vec![0x0A, 0x01, 0x01], "[SESSION_VALIDATION]");
+        assert_eq!(
+            sv.payload,
+            vec![0x0A, 0x03, 0x01, 0x02, 0x03],
+            "[SESSION_VALIDATION, PERSISTENT_MESSAGE_CHANNEL, NANO_TRANSPORT_PREFERENCE]"
+        );
 
         let connect = &l.requests_on("/connect/v1")[0];
         assert_eq!(connect.message_type, MessageType::App);

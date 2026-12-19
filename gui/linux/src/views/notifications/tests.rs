@@ -35,6 +35,8 @@ fn state() -> NotificationsState {
         low_ram_device: false,
         setup_completed: true,
         post_notification_needed: false,
+        quiet_by_default: false,
+        default_preference: AppNotificationFlags { feed: true, banner: true, other_bits: 0 },
     }
 }
 

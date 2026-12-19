@@ -34,10 +34,12 @@ use crate::config::EngineConfig;
 use crate::dcg::DcgTransport;
 use crate::edge::{EdgeError, Edges};
 use crate::features::shared::peers::{DisplayedPeers, is_phone};
+use crate::features::shared::persistent_channel::PersistentChannels;
 use crate::features::{Features, NotificationRouter, PhoneSwitches, delete_phone_stores};
 use crate::identification::ClientIdentification;
 use crate::platform::{ClientVersion, PartnerSessions, PlatformRoutes, Router};
 use crate::relay::RelayManager;
+use crate::remote_config::load_stored;
 use crate::seams::Waker;
 
 mod bridges;
@@ -124,8 +126,8 @@ pub const SELECTED_PHONE_KEY: &str = "app/selected-phone";
 /// App layer's phone records, every phone's feature stores and the per-phone switches are deleted.
 ///
 /// The machine's
-/// logical device id, the App layer's installation id and the settings that belong to no phone
-/// stay. Contacts nothing; whatever served the account must be stopped first.
+/// logical device id, the App layer's installation id, the remote configuration's state and the
+/// settings that belong to no phone stay. Contacts nothing; whatever served the account must be stopped first.
 pub fn sign_out_stored(config: &EngineConfig, edges: &Edges, stores: &StoreLocation) -> Result<(), EngineError> {
     let primary = Arc::new(config.clone());
     let mut identities = vec![(primary.clone(), primary_edges(edges, config.identity.cdeh.is_some()))];
@@ -205,6 +207,8 @@ pub struct EngineCore {
     phone: Mutex<Option<DcgClient>>,
     /// The CDEH features' view of the account's peers: the selected phone only.
     displayed_peers: OnceLock<Arc<DisplayedPeers>>,
+    /// The CDEH identity's persistent messaging channels, one per connected phone.
+    persistent_channels: OnceLock<Arc<PersistentChannels>>,
     /// The starts and stops of the CDEH identity's session, in order.
     cdeh_changes: Arc<SessionChanges>,
     /// The phone's oldest Link to Windows version a CDEH session start accepts.
@@ -228,6 +232,9 @@ impl EngineCore {
         };
 
         let config = Arc::new(config);
+
+        // Every flag reads the stored remote configuration from the first build of the process on.
+        load_stored(edges.store.as_ref(), &edges.flags).map_err(setup_err)?;
 
         // One broker, shared by both identities: it owns the machine's device credential and the one
         // signed-in user session, keyed in the base (unprefixed) store.
@@ -310,6 +317,7 @@ impl EngineCore {
             phone_unlinked,
             phone: Mutex::new(None),
             displayed_peers: OnceLock::new(),
+            persistent_channels: OnceLock::new(),
             cdeh_changes,
             minimum_client_version,
             started: AtomicBool::new(false),
@@ -471,14 +479,17 @@ impl EngineCore {
 
     /// Ends the phone session: closes call control's Bluetooth connection for good (its channel's
     /// reader is a blocking task the runtime's shutdown would otherwise wait on), cancels in-flight
-    /// connects, as the disconnect trigger does, then `/PlatformDisconnectRequest` and the hub
-    /// connection.
+    /// connects, as the disconnect trigger does, closes the persistent messaging channels, then
+    /// `/PlatformDisconnectRequest` and the hub connection.
     pub async fn stop(&self) {
         info!("engine stopping; in-flight connects are canceled and the phone disconnected");
         if let Some(features) = self.features() {
             features.calling.control().shut_down();
         }
         self.app.cancel_connects();
+        if let Some(channels) = self.persistent_channels.get() {
+            channels.stop().await;
+        }
         if let Some(phone) = self.phone() {
             self.sessions.disconnect(&phone, CdehStop::SessionLoopEnded.trace()).await;
         }

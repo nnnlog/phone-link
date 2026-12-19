@@ -1,10 +1,11 @@
 //! The desktop session's services for the engine: the screen lock's state and changes, sleep and
-//! wake, internet reachability from `NetworkManager`, the session and power actions the phone asks for,
-//! and opening or showing a received file.
+//! wake, the session's idle state and its changes, internet reachability from `NetworkManager`, the
+//! session and power actions the phone asks for, and opening or showing a received file.
 
 mod desktop;
 mod endpoint;
 mod events;
+mod idle;
 mod lock;
 mod open;
 mod power;
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 pub use desktop::Desktop;
 pub use events::watch_system_events;
+pub use idle::SessionIdle;
 pub use lock::DesktopLock;
 pub use open::{open_path, reveal_path};
 pub use power::DesktopPowerControl;

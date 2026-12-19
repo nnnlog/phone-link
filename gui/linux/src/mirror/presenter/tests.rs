@@ -49,3 +49,11 @@ fn the_phone_is_told_the_screen_read_last() {
     presenter.read_screen_with(|| vec![3024, 1890, 192, 3024, 1964]);
     assert_eq!(presenter.display_geometry().usable_height, 1890);
 }
+
+#[test]
+fn the_sessions_idle_hint_answers_the_idle_check() {
+    assert_eq!(idle_time_left(Ok(true)), Ok(Some(0)), "idle: no time left");
+    assert_eq!(idle_time_left(Ok(false)), Ok(None), "not idle: the time left is unknown");
+    let failed = idle_time_left(Err(zbus::Error::Failure("no session".into())));
+    assert!(matches!(failed, Err(EdgeError::Unexpected { .. })), "{failed:?}");
+}

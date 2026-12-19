@@ -57,7 +57,7 @@ impl Inner {
             let Some(inner) = weak.upgrade() else { return };
             match outcome {
                 DrmSendOutcome::Success { payload } => match decode_received(&payload) {
-                    Ok(Received::Ok(status)) => inner.set_cdeh_status(&peer.client, status),
+                    Ok(Received::Ok(info)) => inner.set_cdeh_status(&peer.client, CdehStatus::read(info.as_ref())),
                     Ok(Received::NotOk(status)) => {
                         info!(%phone, status, "device-status pull reply not OK; status kept")
                     }

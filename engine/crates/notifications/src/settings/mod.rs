@@ -8,9 +8,14 @@ use serde::Serialize;
 use serde_json::Value as Json;
 
 use phonelink_core::codec::valueset::{Value, ValueSet};
+use phonelink_core::flags::BoolFlag;
 
 use super::value_text;
 use super::wire::{SETTINGS_CONTENT_TYPE, key, setting, trigger_type};
+
+/// The remote flag of quiet by default: an app without a local setting takes its banner bit from the
+/// default preference, and app changes go as one batch (trigger 27) when the phone supports it.
+pub const QUIET_BY_DEFAULT: BoolFlag = BoolFlag::on_read("NotificationQuietByDefault", false);
 
 /// `NotificationsAppSettingsValue`: `1` `ShowNotificationsInFeed` (the phone's "sync this app"), `2`
 /// `ShowNotificationsInBanner` (PC-only banners). Parsed values may carry other bits.

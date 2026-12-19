@@ -4,8 +4,6 @@
 use crate::support::app_world;
 use crate::support::common::payload;
 use crate::support::notifications_world as support;
-use phonelink_engine::config::features::NotificationsConfig;
-
 use serde_json::json;
 
 use app_world::*;
@@ -13,9 +11,13 @@ use phonelink_engine::app::AppOutcome;
 use phonelink_engine::app::consts::capability;
 use phonelink_engine::codec::valueset::ValueSet;
 use phonelink_engine::features::notifications::{
-    AppFlags, MuteDuration, PreferencesChange, PreferencesResult, PreferencesSource,
+    AppFlags, MuteDuration, NotificationsEvent, PreferencesChange, PreferencesResult, PreferencesSource,
 };
+use phonelink_engine::flags::testing::serve;
 use support::*;
+
+/// The remote flag of quiet by default.
+const QUIET_BY_DEFAULT: &str = "NotificationQuietByDefault";
 
 fn saved(package: &str, value: &str) -> ValueSet {
     ValueSet::new().with(
@@ -89,7 +91,7 @@ async fn the_list_toggle_and_its_undo_send_trigger_26_and_write_the_local_flag()
             "ignoreResponse": {"Bool": false},
             "transportType": {"Int32": 0},
             "displayName": {"String": "test-mac"},
-            "appVersion": {"String": "1.26101.119.0"},
+            "appVersion": {"String": "1.26102.185.0"},
             "installationId": {"String": w.h.app.installation_id()},
             "contractVersion": {"Double": 3.99}
         })
@@ -230,8 +232,7 @@ async fn preferences_send_one_26_per_app_without_batching() {
 
 #[tokio::test(start_paused = true)]
 async fn quiet_by_default_batches_with_trigger_27_and_drives_the_default_banner() {
-    let config = NotificationsConfig { quiet_by_default: true, ..NotificationsConfig::default() };
-    let w = world_with(Setup { config, ..Setup::default() });
+    let w = world_with(Setup { served: vec![(QUIET_BY_DEFAULT, json!(true))], ..Setup::default() });
     w.h.app.update_phone_record(|r| r.device_capability_negotiation = Some(8));
 
     // First setup save: the default is stored, the apps that follow it are not synced.
@@ -285,9 +286,37 @@ async fn quiet_by_default_batches_with_trigger_27_and_drives_the_default_banner(
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_status_shows_quiet_by_default_and_a_new_configuration_re_evaluates_it() {
+    let w = world_with(Setup { served: vec![(QUIET_BY_DEFAULT, json!(true))], ..Setup::default() });
+    let status = w.n.status().unwrap();
+    assert!(status.quiet_by_default);
+    assert_eq!(status.default_preference, AppFlags::ALL, "All until the user chooses one");
+
+    w.h.messenger.answer_all(result_response(0));
+    let change = PreferencesChange {
+        source: PreferencesSource::SettingsDialog,
+        overrides: vec![],
+        default_matching: vec!["com.b".into()],
+        new_default: Some(AppFlags::FEED),
+    };
+    w.n.apply_preferences(change).await.unwrap();
+    assert_eq!(w.n.status().unwrap().default_preference, AppFlags::FEED);
+    assert_eq!(flags(&w, "com.b"), AppFlags::FEED);
+
+    // Served off: the default no longer applies, and the change is announced.
+    let mut events = w.n.subscribe();
+    serve(w.h.app.flags(), [(QUIET_BY_DEFAULT, json!(false))]);
+    settle().await;
+    assert!(!w.n.status().unwrap().quiet_by_default);
+    assert_eq!(flags(&w, "com.b"), AppFlags::ALL);
+    let announced: Vec<NotificationsEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(announced.contains(&NotificationsEvent::StatusChanged { phone: phone() }));
+    assert!(announced.contains(&NotificationsEvent::SettingsChanged { phone: phone() }));
+}
+
+#[tokio::test(start_paused = true)]
 async fn preferences_keep_mutes_and_a_muted_default_row_takes_the_default_banner_bit() {
-    let config = NotificationsConfig { quiet_by_default: true, ..NotificationsConfig::default() };
-    let w = world_with(Setup { config, ..Setup::default() });
+    let w = world_with(Setup { served: vec![(QUIET_BY_DEFAULT, json!(true))], ..Setup::default() });
 
     // A mute writes a row reading All; com.plain's row has no banner bit and no mute.
     w.n.mute_app("com.muted", MuteDuration::OneHour).unwrap();
@@ -374,8 +403,7 @@ async fn preferences_count_accepted_as_synced() {
     assert_eq!(settings_requests(&w.h).len(), 2);
 
     // One trigger 27.
-    let config = NotificationsConfig { quiet_by_default: true, ..NotificationsConfig::default() };
-    let w = world_with(Setup { config, ..Setup::default() });
+    let w = world_with(Setup { served: vec![(QUIET_BY_DEFAULT, json!(true))], ..Setup::default() });
     w.h.app.update_phone_record(|r| r.device_capability_negotiation = Some(8));
     w.h.messenger.answer_all(result_response(4));
     assert_eq!(w.n.apply_preferences(change()).await.unwrap(), PreferencesResult { succeeded: 2, failed: 0 });

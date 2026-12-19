@@ -55,11 +55,11 @@ impl EngineCore {
         });
     }
 
-    /// Reports session and App events as [`CoreEvent`]s, keeps the per-partner
-    /// connection's copy of the phone's YPP capabilities current, re-applies the selected phone's
-    /// device-list entry after every device-list refresh, changed or not — each application rewrites
-    /// the phone record, and the device list and the connect response write the same fields, the last
-    /// writer winning — and reacts to the removal of the account.
+    /// Reports session and App events and new remote configurations as [`CoreEvent`]s, keeps the
+    /// per-partner connection's copy of the phone's YPP capabilities current, re-applies the selected
+    /// phone's device-list entry after every device-list refresh, changed or not — each application
+    /// rewrites the phone record, and the device list and the connect response write the same fields,
+    /// the last writer winning — and reacts to the removal of the account.
     pub(super) fn spawn_event_bridge(self: &Arc<Self>) {
         self.spawn_device_list_bridge();
         self.spawn_account_removal_bridges();
@@ -69,6 +69,7 @@ impl EngineCore {
         }
         self.spawn_session_event_bridge();
         self.spawn_app_event_bridge();
+        self.spawn_flags_bridge();
     }
 
     /// Re-applies the selected phone's device-list entry after every device-list refresh (the cached
@@ -183,6 +184,19 @@ impl EngineCore {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
+            }
+        });
+    }
+
+    /// Reports each new remote configuration as a change of the phone, whose compatibility the remote
+    /// flags decide, while this core lives.
+    fn spawn_flags_bridge(self: &Arc<Self>) {
+        let mut changes = self.app.flags().subscribe();
+        let weak = Arc::downgrade(self);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() && weak.strong_count() > 0 {
+                events.core_event(CoreEvent::PhoneChanged);
             }
         });
     }

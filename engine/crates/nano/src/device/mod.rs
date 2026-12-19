@@ -23,7 +23,10 @@ use super::channel::message::MessageChannel;
 use super::channel::video::VideoTarget;
 use super::channel::{ChannelError, ChannelType, RawChannel, property};
 use super::cloud_relay::RelaySource;
-use super::connect::{AttemptError, ContextExchange, InitializeError, device_attempts, initialize_context, race};
+use super::connect::{
+    AttemptError, ContextExchange, InitializeError, device_attempts, initialize_context, race, send_open_error,
+    transport_preference,
+};
 #[cfg(feature = "test-support")]
 use super::connection::CloseReason;
 use super::connection::NanoConnection;
@@ -467,6 +470,32 @@ impl DeviceConnection {
         subs: &[&str],
         trace: &TraceContext,
     ) -> Result<(PlatformChannel, HashMap<String, Listener>), PlatformChannelError> {
+        // A child of the operation's context.
+        let request_trace = trace.child();
+        self.create_listening(kind, scenario, additional_properties, subs, request_trace).await
+    }
+
+    /// [`DeviceConnection::create_platform_channel_listening`] whose request carries `trace`'s own ids
+    /// rather than a child's: the persistent messaging channel's creation.
+    pub async fn create_platform_channel_listening_in(
+        &self,
+        kind: PlatformChannelType,
+        scenario: &str,
+        additional_properties: HashMap<String, String>,
+        subs: &[&str],
+        trace: &TraceContext,
+    ) -> Result<(PlatformChannel, HashMap<String, Listener>), PlatformChannelError> {
+        self.create_listening(kind, scenario, additional_properties, subs, trace.clone()).await
+    }
+
+    async fn create_listening(
+        &self,
+        kind: PlatformChannelType,
+        scenario: &str,
+        additional_properties: HashMap<String, String>,
+        subs: &[&str],
+        request_trace: TraceContext,
+    ) -> Result<(PlatformChannel, HashMap<String, Listener>), PlatformChannelError> {
         if self.is_closed() {
             return Err(PlatformChannelError::DeviceConnectionFailed);
         }
@@ -475,8 +504,8 @@ impl DeviceConnection {
         }
 
         let channel_id = new_guid_lower();
-        // A child of the operation's context; the request carries its ids only.
-        let trace = TraceContext { trace_state: Vec::new(), ..trace.child() };
+        // The request carries the context's ids only.
+        let trace = TraceContext { trace_state: Vec::new(), ..request_trace };
         let mut claimed = self.claim_channels(kind, scenario, &channel_id);
         let result_rx = self.expect_creation_result(&channel_id, &trace);
 
@@ -829,22 +858,13 @@ pub struct DeviceConnections {
     config: NanoConfig,
     relay: Arc<dyn RelaySource>,
     hosts: Option<Vec<HostAddress>>,
-    /// The `cs_initialize_message` transport preference (0 = none).
-    transport_preference: i32,
     open: Mutex<HashMap<DcgClient, Kept>>,
     opening: Mutex<HashMap<DcgClient, Opening>>,
 }
 
 impl DeviceConnections {
     pub fn new(config: NanoConfig, relay: Arc<dyn RelaySource>, hosts: Option<Vec<HostAddress>>) -> Arc<Self> {
-        Arc::new(Self {
-            config,
-            relay,
-            hosts,
-            transport_preference: 0,
-            open: Mutex::default(),
-            opening: Mutex::default(),
-        })
+        Arc::new(Self { config, relay, hosts, open: Mutex::default(), opening: Mutex::default() })
     }
 
     /// A use of the device connection on `handle`'s phone: the open one, the one opening, or a new one.
@@ -944,10 +964,12 @@ impl DeviceConnections {
 
     async fn open_now(&self, handle: &ContextHandle) -> Result<DeviceConnection, DeviceConnectionError> {
         let dropped = handle.dropped();
+        let trace = TraceContext::new_root(Vec::new());
         let run = async {
             // The phone's Initialize ack has its own bound; the device-connection timeout starts
             // after it and covers the Nano connection through the open `DeviceConnection` channel.
-            initialize_context(handle, self.transport_preference, self.config.initialize_ack_timeout).await?;
+            let preference = transport_preference::for_partner(handle);
+            initialize_context(handle, preference, self.config.initialize_ack_timeout, &trace).await?;
 
             let connect = async {
                 let attempts = device_attempts(self.relay.as_ref()).await;
@@ -962,9 +984,16 @@ impl DeviceConnections {
                 .map_err(DeviceConnectionError::Attempt)
             };
 
-            tokio::time::timeout(self.config.device_connection_timeout, connect)
+            let opened = tokio::time::timeout(self.config.device_connection_timeout, connect)
                 .await
-                .unwrap_or(Err(DeviceConnectionError::ChannelOpenTimeout))
+                .unwrap_or(Err(DeviceConnectionError::ChannelOpenTimeout));
+
+            if opened.is_err() {
+                let handle = handle.clone();
+                let trace = trace.clone();
+                tokio::spawn(async move { send_open_error(&handle, &trace).await });
+            }
+            opened
         };
 
         tokio::select! {

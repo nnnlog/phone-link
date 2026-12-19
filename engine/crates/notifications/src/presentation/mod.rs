@@ -13,7 +13,9 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
+use tracing::warn;
 
+use phonelink_core::flags::{BoolFlag, Flags, IntFlag};
 use phonelink_core::types::DcgClient;
 use phonelink_features::shared::auth_code;
 use phonelink_features::shared::notifier::{NotificationAction, SystemNotification, TextInput, copy};
@@ -115,12 +117,50 @@ pub enum ThrottleDecision {
     ShowSilentlyWithNotice,
 }
 
+/// The remote flag that turns banner throttling on.
+pub const THROTTLING: BoolFlag = BoolFlag::on_read("NotificationToastThrottling", true);
+/// The remote throttling parameters: the threshold (banners), the monitoring period and the cooldown
+/// (seconds).
+pub const THROTTLING_THRESHOLD: IntFlag = IntFlag::on_read("NotificationToastThrottlingThreshold", 5);
+pub const THROTTLING_MONITORING_PERIOD: IntFlag = IntFlag::on_read("NotificationToastThrottlingMonitoringPeriod", 10);
+pub const THROTTLING_COOLDOWN: IntFlag = IntFlag::on_read("NotificationToastThrottlingCooldownPeriod", 180);
+
 /// Throttling parameters: the threshold, the monitoring period and the cooldown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThrottleConfig {
     pub threshold: u32,
     pub monitoring_period: Duration,
     pub cooldown: Duration,
+}
+
+impl ThrottleConfig {
+    /// The parameters as the remote flags evaluate.
+    ///
+    /// A value that is not a positive 32-bit integer, or a monitoring period above the cooldown, makes
+    /// all three take their defaults.
+    pub fn from_flags(flags: &Flags) -> Self {
+        let served =
+            [THROTTLING_THRESHOLD, THROTTLING_MONITORING_PERIOD, THROTTLING_COOLDOWN].map(|f| positive(flags.int(&f)));
+        let [threshold, monitoring, cooldown] = match served {
+            [Some(t), Some(m), Some(c)] if m <= c => [t, m, c],
+            _ => {
+                warn!("served notification throttling parameters are invalid; the defaults are used");
+                [THROTTLING_THRESHOLD, THROTTLING_MONITORING_PERIOD, THROTTLING_COOLDOWN]
+                    .map(|f| positive(f.default).expect("a throttling default is a positive 32-bit integer"))
+            }
+        };
+
+        Self {
+            threshold,
+            monitoring_period: Duration::from_secs(u64::from(monitoring)),
+            cooldown: Duration::from_secs(u64::from(cooldown)),
+        }
+    }
+}
+
+/// `value` when it is a positive 32-bit integer.
+fn positive(value: i64) -> Option<u32> {
+    i32::try_from(value).ok().filter(|v| *v > 0).map(i32::unsigned_abs)
 }
 
 #[derive(Debug, Default)]
@@ -171,6 +211,8 @@ pub enum NotShown {
     MediaStyle,
     NotImportant,
     AlertOnce,
+    /// An only-alert-once update with multi-line content that changes nothing shown.
+    Unchanged,
     Duplicate,
     PermissionNotGranted,
     GroupMessagesDisabled,
@@ -188,6 +230,10 @@ pub enum NotShown {
 pub struct DecisionInput {
     /// No row had the key when the batch's upserts began.
     pub is_new: bool,
+    /// The item is unchanged against the key's row when the batch's upserts began
+    /// ([`NotificationItem::unchanged_from`]); read only for an only-alert-once update with
+    /// multi-line content.
+    pub unchanged: bool,
     /// Both hashes of [`Dedupe::check`].
     pub duplicate: (bool, bool),
     pub pc_permission: bool,
@@ -206,7 +252,7 @@ pub struct DecisionInput {
 
 /// The alert decision, in order.
 ///
-/// The toastable checks (media-style, importance, only-alert-once, duplicate), then the system
+/// The toastable checks (media-style, importance, only-alert-once and unchanged, duplicate), then the system
 /// checks (permissions, group-message consent, mutes, app flags, key window, messaging class, low
 /// importance, recency).
 pub fn decide(item: &NotificationItem, d: &DecisionInput) -> Result<(), NotShown> {
@@ -217,8 +263,13 @@ pub fn decide(item: &NotificationItem, d: &DecisionInput) -> Result<(), NotShown
     if importance < 4 {
         return Err(NotShown::NotImportant);
     }
-    if !d.is_new && item.only_alert_once() && !item.has_multi_line_content() {
-        return Err(NotShown::AlertOnce);
+    if !d.is_new && item.only_alert_once() {
+        if !item.has_multi_line_content() {
+            return Err(NotShown::AlertOnce);
+        }
+        if d.unchanged {
+            return Err(NotShown::Unchanged);
+        }
     }
     if d.duplicate.0 && d.duplicate.1 {
         return Err(NotShown::Duplicate);

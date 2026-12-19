@@ -79,6 +79,29 @@ fn platform_statuses() {
 }
 
 #[test]
+fn a_wake_request_that_timed_out_is_timed_out_on_both_paths() {
+    let send = |status| {
+        outcome_for_platform_status(&PlatformRequestStatus::RequestSendFailed(DcgSendStatus::WakeFailed {
+            status,
+            cause: Some("timeout".into()),
+        }))
+    };
+    let wait = |status| outcome_for_connection_failure(ConnectionFailure::Wake(status));
+
+    assert_eq!(send(WakeStatus::RequestTimeout), AppOutcome::TimedOut);
+    assert_eq!(wait(WakeStatus::RequestTimeout), AppOutcome::TimedOut);
+
+    for other in [WakeStatus::DeviceUnreachable, WakeStatus::Cancelled, WakeStatus::Failure] {
+        assert_eq!(
+            send(other),
+            AppOutcome::SendFailed(DcgSendStatus::WakeFailed { status: other, cause: Some("timeout".into()) }),
+            "{other:?}"
+        );
+        assert_eq!(wait(other), AppOutcome::ConnectionFailed(ConnectionFailure::Wake(other)), "{other:?}");
+    }
+}
+
+#[test]
 fn a_session_the_phone_ended_for_sync_reasons_is_ltw_or_metered_disabled() {
     let ended = |reason: PlatformDisconnectRequestReason| {
         outcome_for_connection_failure(ConnectionFailure::SessionEnded { reason: reason as i32 })

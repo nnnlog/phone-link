@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use app_world::*;
 use phonelink_engine::codec::valueset::ValueSet;
 use phonelink_engine::features::photos::{FileAction, PhotosEvent};
+use serde_json::json;
 use support::*;
 
 const T: i64 = 1_700_000_000_000;
@@ -288,7 +289,7 @@ async fn visible_items_with_an_image_are_not_fetched() {
 
 #[tokio::test(start_paused = true)]
 async fn optimized_thumbnails_send_one_batch_per_grid_layout() {
-    let world = world_with(PhotosConfig { media_optimized_thumbnails: true, ..Default::default() }, None);
+    let world = world_serving(vec![("MediaOptimizedThumbnails", json!(true))]);
     seed_without_thumbnails(&world, &[1, 2, 4]).await;
     seed_with_thumbnails(&world, &[3]).await;
     let phone = Phone::install(&world);
@@ -654,8 +655,8 @@ async fn thumbnail_batches_carry_the_trace_names_of_the_trigger_that_started_the
     let sent = world.h.messenger.requests_on(MEDIA);
     assert_eq!(names(&sent[0]), pair("ThumnailRequested", "HydrateThumbnails"));
 
-    // A grid layout pass with `media_optimized_thumbnails`: MediaViewedInNode / HydrateThumbnails.
-    let world = world_with(PhotosConfig { media_optimized_thumbnails: true, ..Default::default() }, None);
+    // A grid layout pass with optimized thumbnails: MediaViewedInNode / HydrateThumbnails.
+    let world = world_serving(vec![("MediaOptimizedThumbnails", json!(true))]);
     seed_without_thumbnails(&world, &[1, 2]).await;
     let phone = Phone::install(&world);
     world.photos.on_grid_layout(&[1, 2]).unwrap();

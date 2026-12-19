@@ -340,6 +340,12 @@ impl ScreenMirroring {
         self.inner.audio_output_changed();
     }
 
+    /// What the computer's idle time is measured against changed (its power source, its display-off
+    /// setting, or its idle state): the idle check runs again.
+    pub fn idle_inputs_changed(&self) {
+        self.inner.request_idle_check();
+    }
+
     /// The computer's session locked: the connection closes.
     pub fn screen_lock_changed(&self, locked: bool) {
         self.inner.screen_lock_changed(locked);

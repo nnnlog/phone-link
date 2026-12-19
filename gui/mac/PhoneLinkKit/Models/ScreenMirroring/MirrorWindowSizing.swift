@@ -19,6 +19,8 @@ import CoreGraphics
 ///   in the visible area. The window keeps its top-right corner where it then fits, else its top-left,
 ///   bottom-left or bottom-right corner, else its top-left corner moves into the visible area.
 /// - The user resizes it with the aspect kept (`liveResized`), between `minimumSize` and the visible area.
+/// - When the screens change, a window in its normal state takes a new window's frame on its screen
+///   again, between the smallest and the largest window and without stepping away (`defaultPlacement`).
 public enum MirrorWindowSizing {
     /// The aspect (width ÷ height) of a window whose video and phone resolution are not known.
     public static let defaultAspect: CGFloat = 0.5125
@@ -80,7 +82,27 @@ public enum MirrorWindowSizing {
         let size = aspect <= roomAspect
             ? CGSize(width: round(room.height * aspect) + nonClient.width, height: box.height)
             : CGSize(width: box.width, height: round(room.width / aspect) + nonClient.height)
+        return centred(size, in: visible)
+    }
 
+    /// The frame a window takes again when the screens change: `defaultFrame`, made the smallest or the
+    /// largest window of `aspect` when it falls outside them, centred in `visible`.
+    public static func defaultPlacement(aspect: CGFloat, visible: CGRect, nonClient: CGSize) -> CGRect {
+        let frame = defaultFrame(aspect: aspect, visible: visible, nonClient: nonClient)
+        let minimum = minimumSize(aspect: aspect, visible: visible, nonClient: nonClient)
+        let maximum = maximumSize(aspect: aspect, visible: visible, nonClient: nonClient)
+
+        if frame.width < minimum.width || frame.height < minimum.height {
+            return centred(minimum, in: visible)
+        }
+        if frame.width > maximum.width || frame.height > maximum.height {
+            return centred(maximum, in: visible)
+        }
+        return frame
+    }
+
+    /// A frame of `size` centred in `visible`, rounded towards its top-left corner.
+    static func centred(_ size: CGSize, in visible: CGRect) -> CGRect {
         let left = ((visible.width - size.width) / 2).rounded(.towardZero)
         let top = ((visible.height - size.height) / 2).rounded(.towardZero)
         return CGRect(x: visible.minX + left, y: visible.maxY - top - size.height, width: size.width, height: size.height)

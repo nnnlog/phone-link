@@ -1,5 +1,5 @@
 //! The user-facing photos flows: permission requests, the media sync request, delete, the feature
-//! gates, cache maintenance, and the new-photo notification.
+//! gates and cache maintenance; a new photo posts no notification.
 
 use crate::assert_matches;
 use crate::support::app_world;
@@ -15,10 +15,7 @@ use phonelink_engine::app::{AppOutcome, ConnectKind};
 use phonelink_engine::codec::valueset::{self, ValueSet};
 use phonelink_engine::edge::Clock;
 use phonelink_engine::features::StoreLocation;
-use phonelink_engine::features::photos::{
-    DeletePrompt, DeleteState, PhotosError, PhotosEvent, USER_INFO_MEDIA_ID, USER_INFO_PHONE,
-};
-use phonelink_engine::features::shared::notifier::NotificationResponse;
+use phonelink_engine::features::photos::{DeletePrompt, DeleteState, PhotosError, PhotosEvent};
 use support::*;
 
 fn custom(extra: &str) -> String {
@@ -560,7 +557,6 @@ async fn settings_and_the_cache_survive_a_restart() {
 
         world.photos.set_consent(false).unwrap();
         world.photos.set_deletion_allowed(false).unwrap();
-        world.photos.set_new_photo_notifications(false).unwrap();
         world.photos.dismiss_full_access_reminder().unwrap();
         connect(
             &world,
@@ -574,7 +570,7 @@ async fn settings_and_the_cache_survive_a_restart() {
 
     let world = world_at(PhotosConfig::default(), location, None);
     let status = world.photos.status().unwrap();
-    assert!(!status.consent && !status.deletion_allowed && !status.new_photo_notifications);
+    assert!(!status.consent && !status.deletion_allowed);
     assert_eq!((status.expected_sequence, status.capabilities), (9, 1));
     assert_eq!(world.gallery_ids(), [1]);
     assert_eq!(world.photos.thumbnail(1).unwrap(), Some(vec![1, 1, 2]));
@@ -651,150 +647,18 @@ async fn maintenance_runs_every_24_hours() {
 }
 
 // ------------------------------------------------------------------------------------------------
-// New-photo notification
+// New photos
 // ------------------------------------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
-async fn a_just_taken_photo_is_notified_with_its_thumbnail() {
+async fn a_just_taken_photo_posts_no_notification() {
     let world = world();
     let now = world.now_ms();
     let fresh = it(7, now - 5_000).times(now - 5_000, now - 4_000).thumb(b"thumb");
-    seed(&world, &[fresh, it(8, now - 600_000)]).await;
+    seed(&world, &[fresh]).await;
 
-    let posted = world.w.notifier.posted();
-    assert_eq!(posted.len(), 1);
-    let n = &posted[0];
-    assert!(n.id.starts_with("photos/"));
-    assert_eq!(n.image.as_deref(), Some(&b"thumb"[..]));
-    assert!(n.alert);
-    assert_eq!(n.body, "IMG_7.jpg");
-    assert_eq!(n.user_info.get(USER_INFO_MEDIA_ID).map(String::as_str), Some("7"));
-    assert_eq!(n.user_info.get(USER_INFO_PHONE), Some(&phone().to_string()));
-
-    // Within 7 s of the pop-up: silent; after: a pop-up again.
-    world.w.clock.advance(Duration::from_secs(3));
-    let now = world.now_ms();
-    seed(&world, &[it(9, now - 1_000)]).await;
-    assert!(!world.w.notifier.posted()[1].alert);
-
-    world.w.clock.advance(Duration::from_secs(5));
-    let now = world.now_ms();
-    seed(&world, &[it(10, now - 1_000)]).await;
-    assert!(world.w.notifier.posted()[2].alert, "7 s after the last pop-up, not after the silent one");
-}
-
-#[tokio::test(start_paused = true)]
-async fn notification_rules() {
-    let world = world();
-    let now = world.now_ms();
-    // Only the 3 most recent by taken time are considered; one without a thumbnail is not notified.
-    let batch = [
-        it(1, now - 1_000),
-        it(2, now - 2_000).no_thumb(),
-        it(3, now - 3_000),
-        it(4, now - 4_000),
-        it(5, now + 1_000).times(now + 1_000, now - 200_000),
-    ];
-    seed(&world, &batch).await;
-
-    let ids: Vec<String> = world.w.notifier.posted().iter().map(|n| n.user_info[USER_INFO_MEDIA_ID].clone()).collect();
-    // Candidates: 5 (taken/modified 201 s apart: no), 1, 2 (no thumbnail).
-    assert_eq!(ids, ["1"]);
-
-    // Off with the setting or without consent; not when the app may not post.
-    world.photos.set_new_photo_notifications(false).unwrap();
-    seed(&world, &[it(11, now)]).await;
-    world.photos.set_new_photo_notifications(true).unwrap();
-    world.photos.set_consent(false).unwrap();
-    seed(&world, &[it(12, now)]).await;
-    world.photos.set_consent(true).unwrap();
-    world.w.notifier.set_authorized(false);
-    seed(&world, &[it(13, now)]).await;
-    assert_eq!(world.w.notifier.posted().len(), 1);
-
-    // A thumbnail reply does not notify.
-    world.w.notifier.set_authorized(true);
-    seed(&world, &[it(14, now).no_thumb()]).await;
-
-    let phone = Phone::install(&world);
-    world.photos.on_item_visible(14).unwrap();
-    wait_held(&phone, 1).await;
-    phone.take().answer(thumbnail_reply(&[it(14, now)]));
-    settle().await;
-    assert_eq!(world.w.notifier.posted().len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn activating_the_notification_fetches_and_opens_the_full_image() {
-    let world = world();
-    let now = world.now_ms();
-    seed(&world, &[it(7, now - 1_000)]).await;
-    let n = world.w.notifier.posted().pop().unwrap();
-    let phone = Phone::install(&world);
-    let mut events = world.events();
-
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    wait_held(&phone, 1).await;
-
-    let req = phone.take();
-    assert_eq!((req.content_type(), req.ids()), (Some("photos"), vec![7]));
-    req.answer(full_reply(&[(7, b"full")]));
-    settle().await;
-    assert!(drain(&mut events).iter().any(|e| *e == PhotosEvent::OpenImage { phone: phone_id(), id: 7 }));
-
-    // With the bytes cached: opened at once.
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    settle().await;
-    assert!(drain(&mut events).iter().any(|e| matches!(e, PhotosEvent::OpenImage { id: 7, .. })));
-    assert_eq!(phone.held_count(), 0);
-
-    // Dismissed: nothing; consent off: nothing.
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Dismissed);
-    world.photos.set_consent(false).unwrap();
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    settle().await;
-    assert!(!drain(&mut events).iter().any(|e| matches!(e, PhotosEvent::OpenImage { .. })));
-
-    // Unknown user info: ignored.
-    world.w.responses.route("photos/x", &HashMap::new(), NotificationResponse::Activated);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_activation_whose_image_does_not_arrive_in_30_s_opens_nothing() {
-    let world = world();
-    let now = world.now_ms();
-    seed(&world, &[it(7, now - 1_000)]).await;
-    let n = world.w.notifier.posted().pop().unwrap();
-    let phone = Phone::install(&world);
-    let mut events = world.events();
-
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    wait_held(&phone, 1).await;
-
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let late = phone.take();
-    late.answer(full_reply(&[(7, b"late")]));
-    settle().await;
-    assert!(!drain(&mut events).iter().any(|e| matches!(e, PhotosEvent::OpenImage { .. })));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_activation_after_the_item_left_the_cache_does_nothing() {
-    let world = world();
-    let now = world.now_ms();
-    seed(&world, &[it(7, now - 1_000)]).await;
-    let n = world.w.notifier.posted().pop().unwrap();
-    world.inbound(media_info(Some("m"), metadata(&[], &[], None, None))).await;
-    let mut events = world.events();
-
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(world.media_requests().is_empty());
-    assert!(!drain(&mut events).iter().any(|e| matches!(e, PhotosEvent::OpenImage { .. })));
-}
-
-fn phone_id() -> phonelink_engine::types::DcgClient {
-    phone()
+    assert!(world.w.notifier.calls().is_empty());
+    assert!(world.media_requests().is_empty(), "nothing is fetched for it");
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -950,21 +814,6 @@ async fn the_sync_delete_and_permission_requests_carry_phone_link_trace_names() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_notification_activation_fetch_carries_the_toast_click_trace_names() {
-    let world = world();
-    let now = world.now_ms();
-    seed(&world, &[it(7, now - 1_000)]).await;
-    let n = world.w.notifier.posted().pop().unwrap();
-
-    let phone = Phone::install(&world);
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    wait_held(&phone, 1).await;
-
-    assert_eq!(names(&world.h.messenger.requests_on(MEDIA)[0]), pair("OnRemoteSnippingToastClick", "HydratePhoto"));
-    phone.take().answer(full_reply(&[(7, b"full")]));
-}
-
-#[tokio::test(start_paused = true)]
 async fn the_media_sync_reply_sets_the_photos_permission() {
     // (sync reply, Photos when it arrives, Photos after): only the reply status is used.
     for (code, before, after) in
@@ -984,79 +833,24 @@ async fn the_media_sync_reply_sets_the_photos_permission() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_activation_with_new_photo_notifications_off_does_nothing() {
-    let world = world();
-    let now = world.now_ms();
-    seed(&world, &[it(7, now - 1_000)]).await;
-    let n = world.w.notifier.posted().pop().unwrap();
-    world.photos.set_new_photo_notifications(false).unwrap();
-    let mut events = world.events();
-
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-
-    assert!(world.media_requests().is_empty());
-    assert!(!drain(&mut events).iter().any(|e| matches!(e, PhotosEvent::OpenImage { .. })));
-}
-
-/// Items 1..=6 taken an hour ago (no notification), then item 7 just taken (notified); returns the
-/// notification of 7.
-async fn gallery_with_a_new_photo(world: &World) -> phonelink_engine::features::shared::notifier::SystemNotification {
-    let now = world.now_ms();
-    let old: Vec<It> = (1..=6).map(|i| it(i, now - 3_600_000 - i)).collect();
-    seed(world, &old).await;
-    seed(world, &[it(7, now - 1_000)]).await;
-
-    let posted = world.w.notifier.posted();
-    assert_eq!(posted.len(), 1);
-    posted[0].clone()
-}
-
 fn sent_full_ids(world: &World) -> Vec<i64> {
     world.media_of(Some("photos")).iter().map(|p| p.i64_array("mediaIds").unwrap()[0]).collect()
 }
 
 #[tokio::test(start_paused = true)]
-async fn closing_the_viewer_does_not_cancel_the_notification_activation_fetch() {
-    let world = world();
-    let n = gallery_with_a_new_photo(&world).await;
-    let phone = Phone::install(&world);
-
-    // Gallery fetches take the five slots; the activation's fetch of 7 waits behind them, unmarked.
-    for id in 1..=5 {
-        world.photos.open_item(id).unwrap();
-    }
-
-    wait_held(&phone, 5).await;
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    settle().await;
-
-    // Closing the viewer cancels the gallery's fetches only.
-    world.photos.on_viewer_closed().unwrap();
-    let held = phone.take();
-    let id = held.ids()[0];
-    held.answer(full_reply(&[(id, b"x")]));
-
-    wait_held(&phone, 5).await;
-    assert!(sent_full_ids(&world).contains(&7), "the activation's fetch is sent once a slot frees");
-}
-
-#[tokio::test(start_paused = true)]
 async fn leaving_the_gallery_cancels_the_queued_full_resolution_fetches() {
     let world = world();
-    let n = gallery_with_a_new_photo(&world).await;
+    let now = world.now_ms();
+    let items: Vec<It> = (1..=6).map(|i| it(i, now - 3_600_000 - i)).collect();
+    seed(&world, &items).await;
     let phone = Phone::install(&world);
 
     for id in 1..=6 {
         world.photos.open_item(id).unwrap();
     }
 
+    // Queued behind the five in flight: 1.
     wait_held(&phone, 5).await;
-
-    // Queued behind the five in flight: the gallery's 1 and the activation's 7.
-    world.w.responses.route(&n.id, &n.user_info, NotificationResponse::Activated);
-    settle().await;
     world.photos.on_gallery_left().unwrap();
 
     // The five in flight complete and are applied; nothing queued is sent.
@@ -1072,6 +866,6 @@ async fn leaving_the_gallery_cancels_the_queued_full_resolution_fetches() {
 
     let mut sent = sent_full_ids(&world);
     sent.sort_unstable();
-    assert_eq!(sent, [2, 3, 4, 5, 6], "1 and the activation's 7 were cancelled");
+    assert_eq!(sent, [2, 3, 4, 5, 6], "the queued 1 was cancelled");
     assert!(world.photos.item(6).unwrap().unwrap().has_full, "a reply to a sent request is still applied");
 }

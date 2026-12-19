@@ -169,10 +169,10 @@ impl MirrorConnector for NanoMirrorConnector {
             correlation_vector: new_guid_lower(),
             workflow: workflow.to_string(),
             audio,
-            diagnostics_servers: NanoHandshake::diagnostics_from(&self.config),
+            diagnostics_servers: NanoHandshake::diagnostics_from(self.app.flags()),
         });
 
-        open_mirroring(&self.config, phone, &*self.relay, handshake, None, complete)
+        open_mirroring(&self.config, self.app.flags(), phone, &*self.relay, handshake, None, complete)
             .await
             .map_err(|e| ConnectFailure { code: attempt_status(&e), cause: e.to_string() })
     }

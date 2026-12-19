@@ -81,10 +81,7 @@ impl EngineBridge {
         if let Err(failure) = done {
             self.as_mut().show_failure(failure);
         }
-        if matches!(
-            name,
-            "photos.turnOn" | "photos.setConsent" | "photos.setNotifications" | "photos.setDeletionAllowed"
-        ) {
+        if matches!(name, "photos.turnOn" | "photos.setConsent" | "photos.setDeletionAllowed") {
             self.as_mut().bump(Revision::Photos);
             self.bump(Revision::Settings);
         }
@@ -222,7 +219,6 @@ impl EngineBridge {
                 engine.photos().set_consent(true).map_err(|e| Failure::feature("Couldn't Turn On Photos", &e))
             }
             "photos.setConsent" => engine.photos().set_consent(flag).map_err(setting),
-            "photos.setNotifications" => engine.photos().set_new_photo_notifications(flag).map_err(setting),
             "photos.setDeletionAllowed" => engine.photos().set_deletion_allowed(flag).map_err(setting),
             _ => return None,
         };

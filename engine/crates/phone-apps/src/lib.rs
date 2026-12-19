@@ -41,6 +41,7 @@ use tracing::{debug, error, warn};
 use phonelink_app::{AppEvent, AppLayer, ConnectProvider, PhoneRecord};
 use phonelink_core::config::AppConfig;
 use phonelink_core::edge::Clock;
+use phonelink_core::flags::Flags;
 use phonelink_core::types::DcgClient;
 use phonelink_features::shared::db::{FeatureDb, PhoneStores, StoreError};
 use phonelink_features::{FeatureEnv, FeatureError, PhoneAppDirectory, PhoneAppInfo};
@@ -197,6 +198,8 @@ pub(crate) struct PhoneState {
 pub(crate) struct Inner {
     pub(crate) config: PhoneAppsConfig,
     pub(crate) app_config: AppConfig,
+    /// The remote flags: the Office desktop-URI rewrite.
+    pub(crate) flags: Flags,
     pub(crate) app: Weak<AppLayer>,
     clock: Arc<dyn Clock>,
     pub(crate) host: Arc<dyn PhoneAppsHost>,
@@ -441,6 +444,7 @@ impl PhoneApps {
         let inner = Arc::new(Inner {
             config,
             app_config: env.config.app.clone(),
+            flags: env.edges.flags.clone(),
             app: Arc::downgrade(&env.app),
             clock: env.edges.clock.clone(),
             host,

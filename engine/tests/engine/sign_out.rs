@@ -6,8 +6,9 @@
 //! start signs in through the web view again.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-use crate::support::auth_world::harness::USER_KEY;
+use crate::support::auth_world::harness::{USER_KEY, eventually};
 use crate::support::engine_world as world;
 
 use phonelink_engine::api::engine::Engine;
@@ -17,6 +18,7 @@ use phonelink_engine::edge::{SecureStore, WebSignInKind};
 use phonelink_engine::engine::{EngineCore, SELECTED_PHONE_KEY};
 use phonelink_engine::features::StoreLocation;
 use phonelink_engine::identification::LOGICAL_DEVICE_ID_KEY;
+use phonelink_engine::remote_config::CLIENT_ID_KEY;
 use phonelink_engine::tap::MemoryTap;
 use world::World;
 
@@ -73,6 +75,8 @@ async fn sign_out_forgets_both_identities_the_phone_and_its_data_then_signs_in_a
     engine.start().await.expect("start");
     assert!(engine.status().phone_id.is_some(), "serving the phone");
     assert!(data.path().join("phones").is_dir(), "the phone's feature stores exist");
+    // The start's remote-configuration fetch (to a closed port) creates its client id.
+    assert!(eventually(Duration::from_secs(10), || w.h.store.load(CLIENT_ID_KEY.into()).unwrap().is_some()).await);
     let keys = w.h.store.keys();
     assert!(keys.iter().any(|k| k.starts_with("pl/auth/")) && keys.iter().any(|k| k.starts_with("auth/prod/")));
 
@@ -81,9 +85,12 @@ async fn sign_out_forgets_both_identities_the_phone_and_its_data_then_signs_in_a
     assert!(engine.current_core().is_none(), "the core is dropped");
     assert_eq!(engine.status().own_device_id, None);
     let kept: BTreeSet<String> = w.h.store.keys().into_iter().collect();
-    let expected: BTreeSet<String> =
-        [INSTALLATION_ID_KEY, LOGICAL_DEVICE_ID_KEY].into_iter().chain(DEVICE_KEYS).map(str::to_string).collect();
-    assert_eq!(kept, expected, "only the machine's ids and its device registration stay");
+    let expected: BTreeSet<String> = [INSTALLATION_ID_KEY, LOGICAL_DEVICE_ID_KEY, CLIENT_ID_KEY]
+        .into_iter()
+        .chain(DEVICE_KEYS)
+        .map(str::to_string)
+        .collect();
+    assert_eq!(kept, expected, "only the machine's ids, its device registration and the remote configuration stay");
     assert!(w.h.store.load(SELECTED_PHONE_KEY.into()).unwrap().is_none());
     assert!(!data.path().join("phones").exists(), "the phone data is deleted");
     assert!(w.h.web.kinds().is_empty(), "a sign-out shows no page");

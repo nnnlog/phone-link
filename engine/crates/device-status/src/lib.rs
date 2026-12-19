@@ -3,7 +3,8 @@
 //!
 //! | Module | Implements | |---|---| | [`cdeh`] | the CDEH contract: status pull, status push, the PC status
 //! for the phone; sender preconditions | | [`phone_link`] | the Phone Link contract: sync request, status
-//! content, commands; the contribution to the connect message; the `wifiState` reset | | [`model`] | the CDEH
+//! content, commands; the contribution to the connect message; the `wifiState` reset; what the status push
+//! writes | | [`model`] | the CDEH
 //! decoding of `DeviceStatusResponseMessage` into `DeviceStatus`; the status model and what is shown when
 //! data is missing | | [`battery`] | the low-battery notification | | [`ring`] | ring my phone: the ring
 //! control, its request and what it shows | | [`edge`] | the PC status for the phone from the OS's sources
@@ -486,7 +487,7 @@ impl Inner {
         ring: Option<Ringing>,
     ) -> Option<RingControl> {
         let in_account = self.env.peers.is_enrolled() && self.env.peers.peer(phone).is_some();
-        if !ring::exists(record, self.config.ring_my_phone_enabled, in_account) {
+        if !ring::exists(record, self.env.edges.flags.bool(&ring::OPTION), in_account) {
             return None;
         }
 

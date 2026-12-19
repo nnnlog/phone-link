@@ -49,6 +49,7 @@ fn error(code: i32) -> MirrorError {
             ErrorKind::LaunchFailed => MirrorErrorKind::LaunchFailed,
             ErrorKind::PermissionOff => MirrorErrorKind::PermissionOff,
             ErrorKind::Disconnected => MirrorErrorKind::Disconnected,
+            ErrorKind::StreamingPaused => MirrorErrorKind::StreamingPaused,
             ErrorKind::TimedOut => MirrorErrorKind::TimedOut,
             ErrorKind::CannotConnectDirectly => MirrorErrorKind::CannotConnectDirectly,
             ErrorKind::PhoneUnreachable => MirrorErrorKind::PhoneUnreachable,
@@ -409,6 +410,13 @@ impl ScreenMirroringApi {
     /// The computer's audio output devices changed.
     pub fn audio_output_changed(&self) -> Result<(), FeatureApiError> {
         self.feature()?.audio_output_changed();
+        Ok(())
+    }
+
+    /// What the computer's idle time is measured against changed (its power source, its display-off
+    /// setting, or its idle state): the idle check runs again (`MirrorPresenter::idle_time_left`).
+    pub fn idle_inputs_changed(&self) -> Result<(), FeatureApiError> {
+        self.feature()?.idle_inputs_changed();
         Ok(())
     }
 

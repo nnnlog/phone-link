@@ -48,7 +48,6 @@ fn new_state_row_holds_the_defaults() {
             capabilities: 0,
             consent: true,
             deletion_allowed: true,
-            new_photo_notifications: true,
             full_access_reminder_dismissed: false,
         }
     );

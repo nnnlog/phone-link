@@ -223,9 +223,6 @@ impl Features {
             edges.mirror_presenter.clone(),
         )?;
 
-        // One photo, one notification: photos posts none for a phone remote snipping covers.
-        photos.set_new_photo_gate(remote_snipping.gate())?;
-
         Ok(Arc::new(Self {
             audio,
             calling,

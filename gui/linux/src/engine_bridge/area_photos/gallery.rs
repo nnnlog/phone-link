@@ -89,7 +89,6 @@ pub(super) fn photos_state(engine: &Arc<Engine>) -> Value {
         "fullAccessReminder": state.full_access_reminder,
         "deletionAllowed": state.deletion_allowed,
         "deleteAvailable": state.delete_available,
-        "newPhotoNotifications": state.new_photo_notifications,
         "syncing": state.syncing,
     })
 }

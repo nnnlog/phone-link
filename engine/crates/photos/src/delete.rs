@@ -96,7 +96,7 @@ impl Photos {
             &[id],
             &[row.checksum],
             TraceContext::new_root(Vec::new()),
-            self.inner.config.media_delete_timeout,
+            self.inner.delete_timeout(),
         );
         let response = self.inner.send(&phone, request).await;
         let outcome = response.as_ref().map_or(AppOutcome::Canceled, |r| r.outcome.clone());
@@ -181,8 +181,7 @@ impl Photos {
         Ok(())
     }
 
-    /// The PC-side photos consent (default on). Off shows the consent prompt and suppresses the
-    /// new-photo notification; no wire effect.
+    /// The PC-side photos consent (default on). Off shows the consent prompt; no wire effect.
     pub fn set_consent(&self, on: bool) -> Result<(), PhotosError> {
         self.set(Setting::Consent, on)
     }
@@ -190,11 +189,6 @@ impl Photos {
     /// "Deletion allowed" (default on).
     pub fn set_deletion_allowed(&self, on: bool) -> Result<(), PhotosError> {
         self.set(Setting::DeletionAllowed, on)
-    }
-
-    /// "New-photo notifications" (default on).
-    pub fn set_new_photo_notifications(&self, on: bool) -> Result<(), PhotosError> {
-        self.set(Setting::NewPhotoNotifications, on)
     }
 
     /// Runs the cache maintenance now (it also runs at start and every 24 h).

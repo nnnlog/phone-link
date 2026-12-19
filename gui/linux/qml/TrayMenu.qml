@@ -116,6 +116,18 @@ Platform.Menu {
         text: menu.connection.failure || ""
     }
 
+    Platform.MenuItem {
+        visible: menu.running && EngineBridge.needsAppUpdate
+        enabled: false
+        text: L10n.t("Update Phone Link on this computer.")
+    }
+
+    Platform.MenuItem {
+        visible: menu.running && EngineBridge.needsLinkToWindowsUpdate
+        enabled: false
+        text: L10n.t("Update Link to Windows on your phone.")
+    }
+
     // Its status lines.
     Platform.MenuItem {
         readonly property var item: menu.line("battery")

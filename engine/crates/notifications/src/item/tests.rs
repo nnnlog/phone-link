@@ -120,6 +120,45 @@ fn multi_line_content_and_dedupe_description() {
 }
 
 #[test]
+fn unchanged_against_the_stored_version() {
+    let stored_keys = json!({
+        "flags": 8, "timestamp": 1_760_781_600_500i64, "template": "x$InboxStyle", "textLines": ["a", "b"],
+        "title": "T", "infoText": {"a": 1, "b": 2}, "bigText": 1
+    });
+    let stored = with(stored_keys.clone());
+    let changed = |extra: serde_json::Value| {
+        let mut v = stored_keys.clone();
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        with(v)
+    };
+
+    let cases = [
+        (json!({}), true, "the same"),
+        (json!({"appName": "A", "postTime": 1_760_781_700_000i64, "flags": 24}), true, "keys outside the list"),
+        (json!({"bigText": null}), false, "a key present in only one"),
+        (json!({"subText": null}), true, "null is absent"),
+        (json!({"subText": "s"}), false, "a key added"),
+        (json!({"textLines": ["b", "a"]}), false, "arrays in order"),
+        (json!({"infoText": {"b": 2, "a": 1}}), true, "objects in any order"),
+        (json!({"bigText": 1.0}), true, "numbers by value"),
+        (json!({"bigText": "1"}), false, "another JSON type"),
+        (json!({"timestamp": 1_760_781_600_501i64}), false, "another timestamp"),
+        (json!({"timestamp": 1_760_781_600_500.0}), false, "a timestamp that is not an integer"),
+    ];
+    for (extra, unchanged, what) in cases {
+        assert_eq!(changed(extra).unchanged_from(&stored, "com.example"), unchanged, "{what}");
+    }
+
+    assert!(!stored.unchanged_from(&stored, "com.other"), "the stored row's package name differs");
+    let untimed = with(json!({"template": "x$InboxStyle", "textLines": ["a"]}));
+    assert!(!untimed.unchanged_from(&untimed, "com.example"), "no timestamp, never unchanged");
+    let zero = with(json!({"timestamp": 0, "template": "x$InboxStyle", "textLines": ["a"]}));
+    assert!(!zero.unchanged_from(&zero, "com.example"), "a zero timestamp is not valid");
+}
+
+#[test]
 fn actions_for_list_and_banner() {
     let i = with(json!({"notificationActions": [
         {"actionName": "Reply", "isActionInlineReply": true, "actionIndex": 0},

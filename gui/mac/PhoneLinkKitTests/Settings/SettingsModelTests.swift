@@ -28,7 +28,7 @@ struct SettingsModelTests {
         #expect(model.contactsState == world.contacts.current)
         #expect(model.usesPhoneContacts)
         #expect(model.photosState == world.photos.current)
-        #expect(model.showsPhotos && model.notifiesPhotos && model.allowsPhotoDeletion)
+        #expect(model.showsPhotos && model.allowsPhotoDeletion)
         #expect(model.clipboardState == (try? world.clipboard.phoneState()))
         #expect(model.sharesClipboard)
         #expect(model.failure == nil)
@@ -186,7 +186,6 @@ struct SettingsModelTests {
         model.pausesAllNotifications = true
         model.usesPhoneContacts = false
         model.showsPhotos = false
-        model.notifiesPhotos = false
         model.allowsPhotoDeletion = false
         #expect(world.engine.writes == [
             "setPcPermission(false)",
@@ -195,13 +194,12 @@ struct SettingsModelTests {
             "setMuteAll(true)",
             "setPcConsent(false)",
             "setConsent(false)",
-            "setNewPhotoNotifications(false)",
             "setDeletionAllowed(false)",
         ])
         #expect(!model.showsPhoneNotifications && !model.alertsLowBattery && !model.pausesNoisyApps)
         #expect(model.pausesAllNotifications)
         #expect(!model.usesPhoneContacts)
-        #expect(!model.showsPhotos && !model.notifiesPhotos && !model.allowsPhotoDeletion)
+        #expect(!model.showsPhotos && !model.allowsPhotoDeletion)
         #expect(model.failure == nil)
     }
 
@@ -454,6 +452,44 @@ struct SettingsModelTests {
         #expect(model.notificationApps.first?.choice == .bannersAndList)
     }
 
+    @Test func theDefaultForAppsIsOfferedOnlyWithQuietByDefault() async {
+        let world = SettingsWorld()
+        let model = world.makeModel()
+        model.reload()
+        #expect(model.defaultChoice == nil)
+
+        world.notifications.current.quietByDefault = true
+        world.hub.post(.notifications(change: .stateChanged))
+        #expect(model.defaultChoice == .bannersAndList)
+    }
+
+    @Test func aNewDefaultMovesTheAppsThatFollowedTheOldOneAndKeepsTheOthers() async {
+        let world = SettingsWorld()
+        world.notifications.current.quietByDefault = true
+        world.notifications.items = [
+            SettingsFixtures.item("1", package: "com.slack", appName: "Slack"),
+            SettingsFixtures.item("2", package: "com.mail", appName: "Mail"),
+        ]
+        world.notifications.appSettings["com.mail"] = SettingsFixtures.setting("com.mail", feed: true, banner: false)
+        let model = world.makeModel()
+        model.reload()
+
+        await model.setDefaultChoice(.listOnly)
+        #expect(world.engine.writes == [
+            "applyPreferences(settingsDialog, overrides: [\"com.mail=true/false\"], following: [\"com.slack\"], default: true/false)",
+        ])
+        #expect(model.defaultChoice == .listOnly)
+        #expect(model.failure == nil)
+        #expect(!model.defaultPending)
+
+        // The same default again sends nothing; apps the phone did not take are reported.
+        await model.setDefaultChoice(.listOnly)
+        #expect(world.engine.writes.count == 1)
+        world.notifications.preferencesResult = NotificationPreferencesResult(succeeded: 1, failed: 1)
+        await model.setDefaultChoice(.bannersAndList)
+        #expect(model.failure?.title == "Couldn't Change the Default for Apps")
+    }
+
     @Test func anAppTurnedOffStaysListedAcrossLaunches() async {
         let world = SettingsWorld()
         world.notifications.items = [SettingsFixtures.item("1", package: "com.slack", appName: "Slack")]
@@ -631,7 +667,8 @@ private final class SettingsFakePhone: PhoneApiProtocol, @unchecked Sendable {
     func info() throws -> PhoneInfo {
         try engine.check()
         return PhoneInfo(
-            id: id, name: "Pixel", manufacturer: nil, model: nil, osVersion: nil, connected: true, allFeaturesDisabled: false
+            id: id, name: "Pixel", manufacturer: nil, model: nil, osVersion: nil, connected: true, allFeaturesDisabled: false,
+            needsLinkToWindowsUpdate: false, needsAppUpdate: false
         )
     }
 
@@ -654,8 +691,11 @@ private final class SettingsFakeNotifications: NotificationsApiProtocol, @unchec
         capable: true, appListSupported: true, pcPermission: true, devicePermission: true,
         sensitivePermission: false, sensitivePromptOffered: true, syncing: false, lastUpdatedMs: nil,
         mutedAllUntilMs: nil, throttlingEnabled: true, lowRamDevice: false, setupCompleted: true,
-        postNotificationNeeded: false
+        postNotificationNeeded: false, quietByDefault: false,
+        defaultPreference: AppNotificationFlags(feed: true, banner: true, otherBits: 0)
     )
+    /// What `applyPreferences` answers; the changes it got are written as `applyPreferences(…)`.
+    var preferencesResult = NotificationPreferencesResult(succeeded: 0, failed: 0)
     var items: [PhoneNotification] = []
     /// Apps without an entry read as the engine's default, banners and list.
     var appSettings: [String: AppNotificationSetting] = [:]
@@ -730,7 +770,15 @@ private final class SettingsFakeNotifications: NotificationsApiProtocol, @unchec
     }
 
     func applyPreferences(change: NotificationPreferencesChange) async throws -> NotificationPreferencesResult {
-        preconditionFailure("the settings do not call \(#function)")
+        let overrides = change.overrides.map { "\($0.packageName)=\($0.flags.feed)/\($0.flags.banner)" }
+        let newDefault = change.newDefault.map { "\($0.feed)/\($0.banner)" } ?? "nil"
+        try engine.write(
+            "applyPreferences(\(change.source), overrides: \(overrides), following: \(change.defaultMatching), default: \(newDefault))"
+        )
+        if let flags = change.newDefault {
+            current.defaultPreference = flags
+        }
+        return preferencesResult
     }
 
     func clearAll() async throws -> RequestOutcome? {
@@ -987,7 +1035,7 @@ private final class SettingsFakePhotos: PhotosApiProtocol, @unchecked Sendable {
     let engine: SettingsFakeEngine
     var current = PhotosState(
         enabled: true, consent: true, photosPermission: true, fullAccessReminder: false, deletionAllowed: true,
-        deleteAvailable: true, newPhotoNotifications: true, syncing: false, upToDate: true, lastSyncMs: nil
+        deleteAvailable: true, syncing: false, upToDate: true, lastSyncMs: nil
     )
 
     init(engine: SettingsFakeEngine) {
@@ -1002,11 +1050,6 @@ private final class SettingsFakePhotos: PhotosApiProtocol, @unchecked Sendable {
     func setConsent(on: Bool) throws {
         try engine.write("setConsent(\(on))")
         current.consent = on
-    }
-
-    func setNewPhotoNotifications(on: Bool) throws {
-        try engine.write("setNewPhotoNotifications(\(on))")
-        current.newPhotoNotifications = on
     }
 
     func setDeletionAllowed(on: Bool) throws {

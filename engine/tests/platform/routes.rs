@@ -42,7 +42,7 @@ fn kvp_body(response: &phonelink_engine::seams::PlatformResponse) -> serde_json:
 // ------------------------------------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
-async fn session_validation_on_connect_sends_the_baseline_request_and_caches() {
+async fn session_validation_on_connect_sends_the_request_and_caches() {
     let w = world();
     w.connect_phone().await;
 
@@ -62,7 +62,11 @@ async fn session_validation_on_connect_sends_the_baseline_request_and_caches() {
             ("_rejectionVersion", "1")
         ])
     );
-    assert_eq!(request.message.payload, vec![0x0A, 0x01, 0x01], "[SESSION_VALIDATION]");
+    assert_eq!(
+        request.message.payload,
+        vec![0x0A, 0x03, 0x01, 0x02, 0x03],
+        "[SESSION_VALIDATION, PERSISTENT_MESSAGE_CHANNEL, NANO_TRANSPORT_PREFERENCE]"
+    );
 
     let sent = &w.pair.pc_link.sent_on(route::SESSION_VALIDATION)[0];
     assert_eq!(sent.priority, 0);
@@ -70,13 +74,7 @@ async fn session_validation_on_connect_sends_the_baseline_request_and_caches() {
 
     settle().await;
     let cached = w.routes.validator.cached(&phone_id()).expect("validated and cached");
-    assert_eq!(
-        cached.capabilities,
-        Some(AcceptedCapabilities {
-            capabilities: vec![pb::ProtoPlatformCapabilities::SessionValidation],
-            nano_transport_preference_version: None
-        })
-    );
+    assert_eq!(cached.capabilities, validated_full());
 
     // Cached: no second request.
     assert!(matches!(w.routes.validator.validate(&phone_id()).await, ValidationOutcome::Validated(_)));
@@ -90,9 +88,13 @@ async fn session_validation_on_connect_sends_the_baseline_request_and_caches() {
         .expect("tapped request");
     assert_eq!(
         out.summary["body"]["platform_capabilities"],
-        serde_json::json!(["PROTO_PLATFORM_CAPABILITIES_SESSION_VALIDATION"])
+        serde_json::json!([
+            "PROTO_PLATFORM_CAPABILITIES_SESSION_VALIDATION",
+            "PROTO_PLATFORM_CAPABILITIES_PERSISTENT_MESSAGE_CHANNEL",
+            "PROTO_PLATFORM_CAPABILITIES_NANO_TRANSPORT_PREFERENCE"
+        ])
     );
-    assert_eq!(out.bytes_hex.as_deref(), Some("0a0101"));
+    assert_eq!(out.bytes_hex.as_deref(), Some("0a03010203"));
     let inbound = events
         .iter()
         .find(|e| e.direction == phonelink_engine::tap::Direction::In && e.summary["route"] == "/internal/response")
@@ -102,42 +104,37 @@ async fn session_validation_on_connect_sends_the_baseline_request_and_caches() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_validation_with_nano_transport_preference() {
-    let mut config = EngineConfig::default();
-    config.platform.enable_nano_transport_preference = true;
-    let w = World::new(config);
-    w.connect_phone().await;
+async fn a_phone_without_a_usable_nano_transport_preference_fails_hard_and_caches_nothing() {
+    let w = world();
+    for (capabilities, version, outcome) in [
+        (vec![1, 2], 3, ValidationOutcome::NanoTransportPreferenceNotSupported),
+        (vec![1, 2, 3], 2, ValidationOutcome::NanoTransportPreferenceVersionTooLow),
+    ] {
+        let body = pb::ProtoPlatformSessionValidationResponse {
+            platform_capabilities: capabilities,
+            persistent_messaging_channel_version: 14,
+            nano_transport_preference_version: version,
+        }
+        .encode_to_vec();
+        w.phone_validation
+            .set_reply(Box::new(move |_| Some(platform(&[("ms-content-type", "application/x-binary")], &body))));
 
-    let request = w.phone_validation.next().await;
-    assert_eq!(request.message.payload, vec![0x0A, 0x02, 0x01, 0x03]);
+        let before = w.phone_validation.count();
+        w.connect_phone().await;
+        settle().await;
 
-    settle().await;
-    assert_eq!(
-        w.routes.validator.cached(&phone_id()).unwrap().capabilities.unwrap().nano_transport_preference_version,
-        Some(3)
-    );
+        assert_eq!(w.phone_validation.count(), before + 1);
+        assert_eq!(w.routes.validator.cached(&phone_id()), None);
+        assert_eq!(w.routes.validator.validate(&phone_id()).await, outcome, "kept for the connection");
+        assert_eq!(w.phone_validation.count(), before + 1, "no second request");
 
-    // A phone whose nano version is too low fails hard and caches nothing.
-    let low = pb::ProtoPlatformSessionValidationResponse {
-        platform_capabilities: vec![1, 3],
-        persistent_messaging_channel_version: 0,
-        nano_transport_preference_version: 2,
+        w.hub.partner_leaves(&phone_id(), PartnerDisconnectReason::NoticeFromHub);
+        settle().await;
     }
-    .encode_to_vec();
-
-    w.phone_validation
-        .set_reply(Box::new(move |_| Some(platform(&[("ms-content-type", "application/x-binary")], &low))));
-
-    w.routes.validator.on_partner_connected(&phone_id());
-    settle().await;
-
-    assert_eq!(w.phone_validation.count(), 2);
-    assert_eq!(w.routes.validator.cached(&phone_id()), None);
-    assert_eq!(w.routes.validator.validate(&phone_id()).await, ValidationOutcome::NanoTransportPreferenceVersionTooLow);
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_validation_rejects_a_response_without_session_validation_and_retries_on_the_next_trigger() {
+async fn session_validation_rejects_a_response_without_session_validation_and_keeps_the_outcome() {
     let w = world();
     let without =
         pb::ProtoPlatformSessionValidationResponse { platform_capabilities: vec![2, 3], ..Default::default() }
@@ -152,7 +149,7 @@ async fn session_validation_rejects_a_response_without_session_validation_and_re
     assert_eq!(w.phone_validation.count(), 1);
     assert_eq!(w.routes.validator.cached(&phone_id()), None, "no cached context source");
     assert_eq!(w.routes.validator.validate(&phone_id()).await, ValidationOutcome::NotSupported);
-    assert_eq!(w.phone_validation.count(), 2, "validated again: no retry inside the handshake, but no cache either");
+    assert_eq!(w.phone_validation.count(), 1, "the connection's outcome, given back without a request");
 
     // The context source is created without validation and the session stays up.
     assert_eq!(w.routes.validator.context_source(&phone_id()).await.capabilities, None);
@@ -170,7 +167,14 @@ async fn session_validation_failure_mapping() {
 
     let validator = w.routes.validator.clone();
     assert_eq!(validator.validate(&phone_id()).await, ValidationOutcome::NotSupported);
-    assert_eq!(w.phone_validation.count(), 2);
+    assert_eq!(w.phone_validation.count(), 1);
+
+    // Each case below is the outcome of a new connection's validation.
+    let reconnect = || {
+        validator.on_partner_connected(&phone_id());
+        let validator = validator.clone();
+        async move { validator.validate(&phone_id()).await }
+    };
 
     // A rejection by name.
     for (reason, outcome) in [
@@ -183,23 +187,20 @@ async fn session_validation_failure_mapping() {
         w.phone_validation.set_reply(Box::new(move |_| {
             Some(platform(&[("_rejectedReason", reason), ("ms-content-type", "text/json")], b"{}"))
         }));
-        assert_eq!(validator.validate(&phone_id()).await, outcome, "{reason}");
+        assert_eq!(reconnect().await, outcome, "{reason}");
     }
 
     // A failed send keeps its cause.
     w.pair.pc_link.script(Behavior::Fail(DcgSendStatus::LostTrustWithPartner));
     assert_eq!(
-        validator.validate(&phone_id()).await,
+        reconnect().await,
         ValidationOutcome::Failed(PlatformRequestStatus::RequestSendFailed(DcgSendStatus::LostTrustWithPartner))
     );
 
     // No answer: ResponseTimedOut after PlatformRequestTimeout.
     w.phone_validation.set_reply(Box::new(|_| None));
     let start = tokio::time::Instant::now();
-    assert_eq!(
-        validator.validate(&phone_id()).await,
-        ValidationOutcome::Failed(PlatformRequestStatus::ResponseTimedOut)
-    );
+    assert_eq!(reconnect().await, ValidationOutcome::Failed(PlatformRequestStatus::ResponseTimedOut));
     assert_eq!(start.elapsed(), Duration::from_secs(120));
     assert!(w.sessions.is_connected(&phone_id()), "validation failure never tears down the session");
 }
@@ -214,7 +215,7 @@ async fn a_context_source_without_capabilities_keeps_its_refresh_unless_the_part
 
     // Validation does not succeed, so the source is created without capabilities.
     assert_eq!(validator.context_source(&phone_id()).await.capabilities, None);
-    assert_eq!(w.phone_validation.count(), 2, "the on-connect validation and the context source's");
+    assert_eq!(w.phone_validation.count(), 1, "the on-connect validation's outcome, kept for the connection");
 
     // A refresh the phone rejects for disabled sync is not kept: the next caller asks again.
     for reason in ["AllSyncDisabled", "MeteredSyncDisabled"] {
@@ -249,7 +250,7 @@ async fn a_context_source_without_capabilities_keeps_its_refresh_unless_the_part
     w.connect_phone().await;
     settle().await;
     assert_eq!(w.phone_validation.count(), before + 2);
-    assert_eq!(validator.cached(&phone_id()).unwrap().capabilities, validated_baseline());
+    assert_eq!(validator.cached(&phone_id()).unwrap().capabilities, validated_full());
 }
 
 #[tokio::test(start_paused = true)]
@@ -262,8 +263,8 @@ async fn a_capability_refresh_that_succeeds_records_the_capabilities_on_the_sour
     assert_eq!(validator.context_source(&phone_id()).await.capabilities, None);
 
     w.phone_validation.set_reply(Box::new(|_| Some(full_validation_response())));
-    assert_eq!(validator.validate(&phone_id()).await, ValidationOutcome::Validated(validated_baseline().unwrap()));
-    assert_eq!(validator.cached(&phone_id()).unwrap().capabilities, validated_baseline());
+    assert_eq!(validator.validate(&phone_id()).await, ValidationOutcome::Validated(validated_full().unwrap()));
+    assert_eq!(validator.cached(&phone_id()).unwrap().capabilities, validated_full());
 
     let count = w.phone_validation.count();
     assert!(matches!(validator.validate(&phone_id()).await, ValidationOutcome::Validated(_)));
@@ -318,21 +319,6 @@ async fn a_second_connect_after_a_disconnect_validates_again() {
     settle().await;
     assert_eq!(w.phone_validation.count(), 2, "validated again on the new connect");
     assert!(w.routes.validator.cached(&phone_id()).is_some());
-}
-
-#[tokio::test(start_paused = true)]
-async fn session_validation_gate_off_sends_nothing() {
-    let mut config = EngineConfig::default();
-    config.platform.session_validation_enabled = false;
-    let w = World::new(config);
-
-    w.connect_phone().await;
-    settle().await;
-
-    assert_eq!(w.phone_validation.count(), 0);
-    assert_eq!(w.routes.validator.validate(&phone_id()).await, ValidationOutcome::NotSupported);
-    assert_eq!(w.routes.validator.context_source(&phone_id()).await.capabilities, None);
-    assert!(w.pair.pc_link.sent_on(route::SESSION_VALIDATION).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -477,7 +463,8 @@ async fn a_context_handle_exchanges_nano_connection_information() {
         || Some(pb::ProtoTraceContext { trace_id: "0af7651916cd43dd8448eb211c80319c".into(), ..Default::default() });
 
     // Initialize: the PC's message on the bare route, the phone's acknowledgement on the PC's.
-    let init = initialize_context(&handle, 0, Duration::from_secs(30));
+    let init_trace = TraceContext::new_root(Vec::new());
+    let init = initialize_context(&handle, 0, Duration::from_secs(30), &init_trace);
     let phone = async {
         let m = phone_init.next().await;
         let message = pb::ContextSourceMessage::decode(m.message.payload.as_slice()).unwrap();
@@ -581,6 +568,93 @@ async fn a_context_handle_exchanges_nano_connection_information() {
     let attempt = Attempt::new(0, ConnectionType::IpSrtp, IceServers::default());
     let dropped = exchange.exchange(&attempt, serde_json::Map::new()).await;
     assert_eq!(dropped.unwrap_err().to_string(), "the context handle was dropped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_that_fails_after_the_acknowledgement_is_reported_to_the_phone() {
+    use pb::context_source_message::Type;
+    use phonelink_engine::config::NanoConfig;
+    use phonelink_engine::nano::cloud_relay::NoRelay;
+    use phonelink_engine::nano::device::{DeviceConnectionError, DeviceConnections};
+
+    let w = world();
+    w.connect_phone().await;
+    settle().await;
+
+    let handle = w.routes.validator.context_handle(&phone_id()).await.expect("a context source");
+    let ok: Reply = Box::new(|_| Some(kvp_reply(r#"{"processStatus":"Success"}"#)));
+    let phone_init = Scripted::install(&w.pair.phone, "/Context/Message", ok);
+    let ok: Reply = Box::new(|_| Some(kvp_reply(r#"{"processStatus":"Success"}"#)));
+    let phone_own = Scripted::install(&w.pair.phone, "/Context/Message/pc-11111111", ok);
+    let connections = DeviceConnections::new(NanoConfig::default(), Arc::new(NoRelay), Some(Vec::new()));
+
+    // The phone acknowledges the initialize and never answers an attempt.
+    let open = connections.get_or_open(&handle);
+    let phone = async {
+        let m = phone_init.next().await;
+        let message = pb::ContextSourceMessage::decode(m.message.payload.as_slice()).unwrap();
+        let Some(Type::CsInitializeMessage(init)) = message.r#type else { panic!("{message:?}") };
+
+        let ack = pb::ContextSourceMessage {
+            r#type: Some(Type::CsInitializeAckMessage(pb::CsInitializeAckMessage {
+                status: 1,
+                trace_context: init.trace_context.clone(),
+            })),
+        };
+        w.pair.inject(context_message("/Context/Message/phone-22222222", "ack", ack));
+        init.trace_context.unwrap()
+    };
+
+    let (opened, init_trace) = tokio::join!(open, phone);
+    assert_matches!(opened, Err(DeviceConnectionError::Attempt(_) | DeviceConnectionError::ChannelOpenTimeout));
+
+    // Past the attempts' connection information, the failure under the initialize's trace.
+    let error = loop {
+        let m = phone_own.next().await;
+        let message = pb::ContextSourceMessage::decode(m.message.payload.as_slice()).unwrap();
+        if let Some(Type::CsErrorInfo(error)) = message.r#type {
+            break error;
+        }
+    };
+    assert_eq!(error.context_source_error_type, "ConnectionOpenError");
+    assert_eq!(error.trace_context.unwrap().trace_id, init_trace.trace_id);
+}
+
+/// The `transport_preference` of the initialize a device-connection open sends to the phone.
+async fn initialize_preference(w: &World) -> i32 {
+    use pb::context_source_message::Type;
+    use phonelink_engine::config::NanoConfig;
+    use phonelink_engine::nano::cloud_relay::NoRelay;
+    use phonelink_engine::nano::device::DeviceConnections;
+
+    let handle = w.routes.validator.context_handle(&phone_id()).await.expect("a context source");
+    let ok: Reply = Box::new(|_| Some(kvp_reply(r#"{"processStatus":"Success"}"#)));
+    let phone_init = Scripted::install(&w.pair.phone, "/Context/Message", ok);
+    let connections = DeviceConnections::new(NanoConfig::default(), Arc::new(NoRelay), Some(Vec::new()));
+
+    let open = tokio::spawn(async move { connections.get_or_open(&handle).await.map(|_| ()) });
+    let m = phone_init.next().await;
+    open.abort();
+    let message = pb::ContextSourceMessage::decode(m.message.payload.as_slice()).unwrap();
+    let Some(Type::CsInitializeMessage(init)) = message.r#type else { panic!("{message:?}") };
+    init.transport_preference
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_initialize_offers_every_attempt_to_a_phone_that_advertised_the_nano_transport_preference() {
+    let w = world();
+    w.connect_phone().await;
+    settle().await;
+    assert_eq!(initialize_preference(&w).await, 0b1111, "Ip | IceLocal | IceStun | IceTurn");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_initialize_offers_nothing_on_a_context_source_created_without_validation() {
+    let w = world();
+    validation_not_supported(&w);
+    w.connect_phone().await;
+    settle().await;
+    assert_eq!(initialize_preference(&w).await, 0);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1012,17 +1086,30 @@ fn validation_not_supported(w: &World) {
         .set_reply(Box::new(move |_| Some(platform(&[("ms-content-type", "application/x-binary")], &without))));
 }
 
-fn validated_baseline() -> Option<AcceptedCapabilities> {
+/// The phone rejects `/SessionValidation` `AllSyncDisabled`: a recoverable failure, so the next
+/// caller validates again.
+fn validation_sync_disabled(w: &World) {
+    w.phone_validation.set_reply(Box::new(|_| {
+        Some(platform(&[("_rejectedReason", "AllSyncDisabled"), ("ms-content-type", "text/json")], b"{}"))
+    }));
+}
+
+/// What [`full_validation_response`] records.
+fn validated_full() -> Option<AcceptedCapabilities> {
     Some(AcceptedCapabilities {
-        capabilities: vec![pb::ProtoPlatformCapabilities::SessionValidation],
-        nano_transport_preference_version: None,
+        capabilities: vec![
+            pb::ProtoPlatformCapabilities::SessionValidation,
+            pb::ProtoPlatformCapabilities::PersistentMessageChannel,
+            pb::ProtoPlatformCapabilities::NanoTransportPreference,
+        ],
+        nano_transport_preference_version: 3,
     })
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_inbound_publication_validates_a_partner_with_nothing_cached() {
     let w = world();
-    validation_not_supported(&w);
+    validation_sync_disabled(&w);
     w.connect_phone().await;
     settle().await;
     assert_eq!(w.phone_validation.count(), 1, "the on-connect validation");
@@ -1035,8 +1122,8 @@ async fn an_inbound_publication_validates_a_partner_with_nothing_cached() {
     phone_publishes(&w, publication(9, "phone-22222222", "m-1", b"")).await;
 
     assert_eq!(w.phone_validation.count(), 2, "the publication validated the partner");
-    assert_eq!(w.routes.validator.cached(&phone_id()).unwrap().capabilities, validated_baseline());
-    assert_eq!(seen.0.lock().unwrap()[0].context.capabilities, validated_baseline());
+    assert_eq!(w.routes.validator.cached(&phone_id()).unwrap().capabilities, validated_full());
+    assert_eq!(seen.0.lock().unwrap()[0].context.capabilities, validated_full());
 
     // Cached now: the next publication is not validated again.
     phone_publishes(&w, publication(9, "phone-22222222", "m-2", b"")).await;
@@ -1047,7 +1134,7 @@ async fn an_inbound_publication_validates_a_partner_with_nothing_cached() {
 #[tokio::test(start_paused = true)]
 async fn an_outbound_publish_validates_a_partner_with_nothing_cached() {
     let w = world();
-    validation_not_supported(&w);
+    validation_sync_disabled(&w);
     w.connect_phone().await;
     settle().await;
     assert_eq!(w.phone_validation.count(), 1);
@@ -1060,7 +1147,7 @@ async fn an_outbound_publish_validates_a_partner_with_nothing_cached() {
     assert_eq!(w.phone_validation.count(), 2, "the publish validated the partner first");
     assert_eq!(handle.targets, vec![phone_id()]);
     assert_eq!(handle.outcome().await, PublishOutcome::Success);
-    assert_eq!(w.routes.validator.cached(&phone_id()).unwrap().capabilities, validated_baseline());
+    assert_eq!(w.routes.validator.cached(&phone_id()).unwrap().capabilities, validated_full());
 
     // Validation comes before the publication on the wire.
     let routes: Vec<String> = w

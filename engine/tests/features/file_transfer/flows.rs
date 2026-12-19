@@ -204,7 +204,7 @@ async fn settings_follow_the_capability_and_the_toggle() {
 
     let s = feature.settings(&phone_id()).unwrap();
     assert!(s.share_capable && s.share_toggle_shown && s.share_enabled && s.offered_as_send_target);
-    assert!(!s.folder_setting_shown, "shown once a receive was accepted");
+    assert!(s.folder_setting_shown, "shown for an Android phone before any receive");
     assert_eq!(s.received_files_folder, Some(world.folder.path().join("Mobile Devices")));
 
     feature.set_share_enabled(&phone_id(), false).unwrap();

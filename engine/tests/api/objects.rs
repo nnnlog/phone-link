@@ -21,7 +21,9 @@ use phonelink_engine::api::notifications::{NotificationOpenTarget, Notifications
 use phonelink_engine::codec::valueset::ValueSet;
 use phonelink_engine::edge::Clock;
 use phonelink_engine::engine::SystemEvent;
+use phonelink_engine::flags::testing::serve;
 use scripted_phone::app_request;
+use serde_json::json;
 use world::World;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -309,4 +311,42 @@ async fn the_other_feature_objects_answer_once_started() {
     assert!(!calls.pc_consent, "call history is off on a new computer");
     assert!(calling.history().expect("call history").is_empty(), "history behind the prompt");
     assert_eq!(calling.refresh_if_empty().await.expect("refresh"), None, "refreshed without the consent");
+}
+
+/// With the served version check, a phone whose Link to Windows reports a YPP version below the
+/// served minimum needs an update; a new configuration is announced as a change of the phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_below_the_served_minimum_ypp_version_needs_a_link_to_windows_update() {
+    let w = World::new(None).await;
+    let engine = Engine::with_config(w.config(), w.h.edges(), World::feature_edges(), w.h.events.clone());
+    engine.start().await.expect("start");
+    let phone = engine.clone().phone();
+    let core = engine.current_core().expect("a core");
+
+    core.app.update_phone_record(|r| r.ypp_version = 7);
+    assert!(!phone.info().unwrap().needs_link_to_windows_update, "the check is off when not served");
+
+    w.h.events.take();
+    serve(core.app.flags(), [("YPPEnforceVersion", json!(true)), ("YPPMinimumRequiredVersion", json!(8))]);
+    assert!(phone.info().unwrap().needs_link_to_windows_update);
+    assert!(
+        eventually(Duration::from_secs(10), || w
+            .h
+            .events
+            .take()
+            .iter()
+            .any(|e| matches!(e, EngineEvent::PhoneChanged)))
+        .await,
+        "the change is announced"
+    );
+
+    core.app.update_phone_record(|r| r.ypp_version = 8);
+    assert!(!phone.info().unwrap().needs_link_to_windows_update);
+    assert!(!phone.info().unwrap().needs_app_update);
+
+    // A served minimum above this PC's own version asks for an update of the app instead.
+    serve(core.app.flags(), [("YPPEnforceVersion", json!(true)), ("YPPMinimumRequiredVersion", json!(9))]);
+    let info = phone.info().unwrap();
+    assert!(info.needs_app_update);
+    assert!(!info.needs_link_to_windows_update);
 }

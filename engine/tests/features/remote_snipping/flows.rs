@@ -1,6 +1,6 @@
 //! New-photo notifications: the capability request and its triggers, the tag-6 publication and the
 //! notification (rate limit, window, silent pop-up, expiry, activation), tag 3 and the permission
-//! request, and which phones the feature covers for the photos feature's own notification.
+//! request.
 
 use crate::support::platform_world;
 use crate::support::remote_snipping_world as world;
@@ -52,7 +52,6 @@ async fn an_available_phone_is_asked_for_its_capability_at_start() {
 
     let settings = feature.settings(&phone_id()).unwrap();
     assert!(settings.applicable && settings.enabled && !settings.needs_permission && !settings.requesting_permission);
-    assert!(settings.covers_new_photo_notifications);
 }
 
 #[tokio::test(start_paused = true)]
@@ -108,56 +107,33 @@ async fn availability_and_the_enabled_flag_ask_again_and_a_new_phone_is_asked_wi
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_capability_answer_decides_what_the_feature_covers() {
-    // Never answered (not available, no request yet): covered.
-    let world = SnipWorld::new(phone_item());
-    let feature = world.install();
-    settle().await;
-    assert!(feature.covers(&phone_id()), "never answered: covered");
-
-    // A reply that parses with no capabilities at all: not covered.
+async fn the_capability_reply_sets_the_toggle_and_a_failed_request_keeps_it() {
+    // A reply without the capability: no toggle.
     let world = connected_world().await;
+    world.phone_serves(false, true, None, None);
     let feature = world.install();
     settle().await;
-    assert!(!feature.covers(&phone_id()));
-
-    // A reply without the capability: not covered, until a new photo is published.
-    let world = connected_world().await;
-    world.phone_serves(false, true, Some(vec![1, 2, 3]), None);
-    let feature = world.install();
-    settle().await;
-    assert!(!feature.covers(&phone_id()));
     assert!(!feature.settings(&phone_id()).unwrap().applicable);
 
-    world.new_photo("m-1", 5, Duration::from_secs(1)).await;
-    assert!(feature.covers(&phone_id()), "the phone publishes new photos after all");
+    // A reply with it shows the toggle; a later request the phone has no handler for, or one it
+    // does not answer, changes nothing.
+    for failure in [Some(drm_answer(&[], Some(2))), None] {
+        let world = connected_world().await;
+        world.phone_serves(true, true, None, None);
+        let feature = world.install();
+        settle().await;
+        assert!(feature.settings(&phone_id()).unwrap().applicable);
 
-    // No MEDIA handler: not covered.
-    let world = connected_world().await;
-    world.answer(|_| Some(drm_answer(&[], Some(2))));
-    let feature = world.install();
-    settle().await;
-    assert!(!feature.covers(&phone_id()));
+        world.answer(move |_| failure.clone());
+        world.switches.set_enabled(&phone_id(), false).unwrap();
+        settle().await;
+        world.switches.set_enabled(&phone_id(), true).unwrap();
+        settle().await;
+        assert_eq!(world.media_requests().len(), 2);
 
-    // A failed request keeps the answer (never answered: covered).
-    let world = connected_world().await;
-    world.answer(|_| None);
-    let feature = world.install();
-    settle().await;
-    assert!(feature.covers(&phone_id()));
-
-    // Option off or phone disabled: not covered.
-    let world = connected_world().await;
-    let off = world.install_with(RemoteSnippingConfig { enabled: false, ..Default::default() });
-    assert!(!off.covers(&phone_id()));
-
-    let world = connected_world().await;
-    world.phone_serves(true, true, None, None);
-    let feature = world.install();
-    settle().await;
-    assert!(feature.covers(&phone_id()));
-    world.switches.set_enabled(&phone_id(), false).unwrap();
-    assert!(!feature.covers(&phone_id()));
+        let settings = feature.settings(&phone_id()).unwrap();
+        assert!(settings.applicable && !settings.needs_permission);
+    }
 }
 
 #[tokio::test(start_paused = true)]

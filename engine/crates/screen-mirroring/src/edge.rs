@@ -1,7 +1,11 @@
-//! Mirroring's OS edge: the computer's display values the phone is told, its audio output, its Caps
-//! Lock state, and the presentation of each window's video and each app's audio.
+//! Mirroring's OS edge: what mirroring reads from the computer and how it presents the phone.
+//!
+//! It reads the display values the phone is told, the audio output, the Caps Lock state and how long
+//! until the computer counts as idle, and presents each window's video and each app's audio.
 //!
 //! The CLI uses [`NoPresenter`]; the tests use [`testing`].
+
+use phonelink_core::edge::EdgeError;
 
 /// The computer's primary display (the one with the menu bar), in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
@@ -45,6 +49,12 @@ pub trait MirrorPresenter: Send + Sync {
     /// button. It is called on an engine thread or on the thread that passed that input in, the main
     /// thread included, with the window's input held, so it must not wait for the main thread.
     fn caps_lock(&self) -> bool;
+    /// How long until the computer counts as idle, in milliseconds: the display-off timeout of its
+    /// current power source (300 s when that is "never") less the time since the user's last input to
+    /// the computer, 0 or less once idle. `None` when it is not idle and the time left is unknown; an
+    /// error when it cannot be read. Read by the idle check, at most every 10 s while a phone that runs
+    /// the nearby check mirrors.
+    fn idle_time_left(&self) -> Result<Option<i64>, EdgeError>;
     /// Decodes one H.264 access unit (Annex-B) of session `session_id`'s video and presents it in the
     /// session's window, scaled and rotated as the session's display state says. `true` when it
     /// decoded to a presented picture. Called in stream order, on a thread that may block.
@@ -59,8 +69,8 @@ pub trait MirrorPresenter: Send + Sync {
     fn audio_ended(&self, package_name: String);
 }
 
-/// The CLI's presenter: a display of 1920 × 1080 at 96 dpi with nothing to present on, and Caps Lock
-/// off.
+/// The CLI's presenter: a display of 1920 × 1080 at 96 dpi with nothing to present on, Caps Lock
+/// off, and never idle.
 #[derive(Debug, Default)]
 pub struct NoPresenter;
 
@@ -74,6 +84,9 @@ impl MirrorPresenter for NoPresenter {
     fn caps_lock(&self) -> bool {
         false
     }
+    fn idle_time_left(&self) -> Result<Option<i64>, EdgeError> {
+        Ok(None)
+    }
     fn video_frame(&self, _session_id: String, _data: Vec<u8>, _keyframe: bool) -> bool {
         false
     }
@@ -86,8 +99,9 @@ impl MirrorPresenter for NoPresenter {
 /// In-memory stand-ins for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
+    use phonelink_core::edge::EdgeError;
     use phonelink_core::sync::MutexExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use super::{AudioStreamFormat, DisplayGeometry, MirrorPresenter};
@@ -106,6 +120,10 @@ pub mod testing {
         pub geometry: Mutex<DisplayGeometry>,
         pub audio_output: AtomicBool,
         pub caps_lock: AtomicBool,
+        /// The idle time left it answers (not idle, unknown, until set).
+        pub idle: Mutex<Result<Option<i64>, EdgeError>>,
+        /// How many times the idle time left was read.
+        pub idle_reads: AtomicUsize,
         pub calls: Mutex<Vec<PresenterCall>>,
     }
 
@@ -121,6 +139,8 @@ pub mod testing {
                 }),
                 audio_output: AtomicBool::new(true),
                 caps_lock: AtomicBool::new(false),
+                idle: Mutex::new(Ok(None)),
+                idle_reads: AtomicUsize::new(0),
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -143,6 +163,10 @@ pub mod testing {
         }
         fn caps_lock(&self) -> bool {
             self.caps_lock.load(Ordering::SeqCst)
+        }
+        fn idle_time_left(&self) -> Result<Option<i64>, EdgeError> {
+            self.idle_reads.fetch_add(1, Ordering::SeqCst);
+            self.idle.lock_or_panic().clone()
         }
         fn video_frame(&self, session_id: String, data: Vec<u8>, _keyframe: bool) -> bool {
             let decoded = !data.is_empty();

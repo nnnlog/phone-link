@@ -51,6 +51,11 @@ public final class EngineController {
     public private(set) var connected = false
     /// The phone turned every feature off for this Mac.
     public private(set) var allFeaturesDisabled = false
+    /// Link to Windows on the phone is too old for this Mac: the user is asked to update it.
+    public var needsLinkToWindowsUpdate: Bool { phone?.needsLinkToWindowsUpdate ?? false }
+    /// This app is too old for the phone's service: the user is asked to update it. When set,
+    /// `needsLinkToWindowsUpdate` is not.
+    public var needsAppUpdate: Bool { phone?.needsAppUpdate ?? false }
     /// Why the last connect the user or the app's activation started did not reach the phone; `nil`
     /// once a connect succeeds or the session is up.
     public private(set) var connectFailure: String?

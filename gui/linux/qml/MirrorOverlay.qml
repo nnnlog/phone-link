@@ -43,6 +43,7 @@ Rectangle {
         case "LaunchFailed": return [L10n.f("Couldn't Open %@", [name]), L10n.f("%@ couldn't open %@.", [phoneNameAtStart, n])]
         case "PermissionOff": return [L10n.t("Apps Are Turned Off"), L10n.f("Phone Link isn't allowed to open apps from %@ on this computer.", [p])]
         case "Disconnected": return [L10n.t("Disconnected"), L10n.f("The connection to %@ ended.", [p])]
+        case "StreamingPaused": return [L10n.t("Streaming Paused"), L10n.t("Streaming pauses when this computer is inactive to help protect your mobile device.")]
         case "TimedOut": return [L10n.t("Your Phone Didn't Respond"), L10n.f("%@ didn't answer in time. Keep it nearby and unlocked, then connect again.", [phoneNameAtStart])]
         case "CannotConnectDirectly": return [L10n.t("Couldn't Connect"), L10n.f("This computer couldn't connect to %@. Check that both are online, then try again.", [p])]
         case "PhoneUnreachable": return [L10n.t("Your Phone Can't Be Reached"), L10n.f("Check that %@ is on and online, then connect again.", [p])]
@@ -59,7 +60,9 @@ Rectangle {
         let only
         switch (error ? error.action : "Retry") {
         case "Close": only = dismissible ? button(L10n.t("Dismiss"), "mirror.dismiss") : button(L10n.t("Close"), "mirror.close"); break
-        case "Connect": only = button(L10n.t("Connect"), "mirror.retry"); break
+        case "Connect":
+            only = error.kind === "StreamingPaused" ? button(L10n.t("Resume"), "mirror.retry") : button(L10n.t("Connect"), "mirror.retry")
+            break
         case "AllowAndRetry": only = button(L10n.t("Allow and Try Again"), "mirror.allowAndRetry"); break
         case "Relaunch": only = button(L10n.t("Open Again"), "mirror.reopen"); break
         default: only = button(L10n.t("Try Again"), "mirror.retry")

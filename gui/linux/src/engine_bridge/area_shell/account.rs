@@ -180,6 +180,8 @@ impl EngineBridge {
         self.as_mut().set_phone_name(QString::default());
         self.as_mut().set_phone_connected(false);
         self.as_mut().set_features_disabled(false);
+        self.as_mut().set_needs_ltw_update(false);
+        self.as_mut().set_needs_app_update(false);
         self.as_mut().set_status_json(QString::from("{}"));
         self.as_mut().set_phase(QString::from("signedOut"));
         self.as_mut().bump(Revision::Pairing);

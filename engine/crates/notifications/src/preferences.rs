@@ -244,7 +244,7 @@ impl Inner {
             result = self.sync_apps(&app, &phone, &apps, trigger).await?;
         }
 
-        if !change.default_matching.is_empty() && self.config.quiet_by_default {
+        if !change.default_matching.is_empty() && self.flags.bool(&settings::QUIET_BY_DEFAULT) {
             self.clear_local(&db, &change.default_matching, effective_default.banner_part())?;
         }
         self.emit(NotificationsEvent::SettingsChanged { phone });
@@ -259,7 +259,7 @@ impl Inner {
         trigger: &str,
     ) -> Result<PreferencesResult, NotificationsError> {
         let record = app.phone_record().ok_or(NotificationsError::NoPhone)?;
-        let batch = self.config.quiet_by_default
+        let batch = self.flags.bool(&settings::QUIET_BY_DEFAULT)
             && record.device_capability_negotiation.is_some_and(|n| n & BATCH_NOTIFICATION_SETTINGS != 0);
 
         if batch {

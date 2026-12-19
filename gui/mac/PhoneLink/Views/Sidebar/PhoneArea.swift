@@ -52,7 +52,9 @@ struct PhoneArea: View {
     }
 
     private var showsConnectionNotice: Bool {
-        controller.phone != nil && (controller.allFeaturesDisabled || !controller.connected)
+        controller.phone != nil
+            && (controller.allFeaturesDisabled || !controller.connected || controller.needsAppUpdate
+                || controller.needsLinkToWindowsUpdate)
     }
 
     /// Sends the dropped files from the send window, which shows the progress and the outcome.
@@ -221,16 +223,21 @@ private struct ConnectionLine: View {
     }
 }
 
-/// While the phone cannot be reached, or Link to Windows is turned off on it: the reason or what to
-/// do, and Reconnect. The header already names the state, so this row gives only that. The
-/// turned-off state ends only with the phone's reply to a request this Mac sends, which Reconnect
-/// sends at once.
+/// While the phone cannot be reached, Link to Windows is turned off on it, or this app or Link to
+/// Windows is too old for the other: the reason or what to do, and Reconnect. The header already names the connection state, so this
+/// row gives only that. The turned-off state ends only with the phone's reply to a request this Mac
+/// sends, and an updated Link to Windows reports its version in that reply, which Reconnect sends at
+/// once.
 private struct ConnectionNotice: View {
     @Environment(EngineController.self) private var controller
 
     private var text: String {
         if controller.allFeaturesDisabled {
             String(localized: "Turn on Link to Windows on your phone, then reconnect.")
+        } else if controller.connected, controller.needsAppUpdate {
+            String(localized: "Update Phone Link on this Mac.")
+        } else if controller.connected, controller.needsLinkToWindowsUpdate {
+            String(localized: "Update Link to Windows on your phone, then reconnect.")
         } else {
             controller.connectFailure ?? String(localized: "Your phone can't be reached right now.")
         }

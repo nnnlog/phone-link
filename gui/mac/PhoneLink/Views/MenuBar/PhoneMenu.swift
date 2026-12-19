@@ -76,6 +76,12 @@ private struct PhoneStatusItems: View {
         if !controller.connected, !controller.allFeaturesDisabled, let failure = controller.connectFailure {
             Text(failure)
         }
+        if controller.needsAppUpdate {
+            Text("Update Phone Link on this Mac.")
+        }
+        if controller.needsLinkToWindowsUpdate {
+            Text("Update Link to Windows on your phone.")
+        }
         let lines = deviceStatus.lines
         if lines.isEmpty {
             Text("Phone Status Unavailable")

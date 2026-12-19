@@ -210,3 +210,62 @@ fn record_round_trips_through_the_store_and_rejects_odd_ids() {
 
     assert!(record_key(&DcgClient::new("../x", Environment::Prod)).is_err());
 }
+
+#[test]
+fn an_android_phone_below_the_enforced_minimum_ypp_version_needs_an_update() {
+    use phonelink_core::flags::testing::served;
+    use serde_json::json;
+
+    let enforced = served([("YPPEnforceVersion", json!(true)), ("YPPMinimumRequiredVersion", json!(8))]);
+    let enforced_default_minimum = served([("YPPEnforceVersion", json!(true))]);
+    let not_enforced = served([("YPPMinimumRequiredVersion", json!(8))]);
+
+    // (flags, platform, YPP version, needs the update)
+    let cases = [
+        (&enforced, platform::ANDROID, 7, true),
+        (&enforced, platform::ANDROID, 1, true),
+        (&enforced, platform::ANDROID, 8, false),
+        (&enforced, platform::ANDROID, 9, false),
+        (&enforced, platform::ANDROID, 0, false),
+        (&enforced, platform::ANDROID, -1, false),
+        (&enforced, platform::IOS, 7, false),
+        (&enforced_default_minimum, platform::ANDROID, 3, true),
+        (&enforced_default_minimum, platform::ANDROID, 4, false),
+        (&not_enforced, platform::ANDROID, 7, false),
+        (&Flags::default(), platform::ANDROID, 1, false),
+    ];
+    for (flags, platform, version, expected) in cases {
+        let record = PhoneRecord { platform, ypp_version: version, ..PhoneRecord::new(&phone()) };
+        assert_eq!(record.needs_ypp_update(flags), expected, "platform {platform}, YPP version {version}");
+    }
+
+    // A phone the device list wrote without a YPP version reads 8.
+    let mut record = PhoneRecord::new(&phone());
+    record.apply_device_list(&item(None));
+    assert!(!record.needs_ypp_update(&enforced));
+}
+
+#[test]
+fn an_enforced_minimum_above_the_pcs_ypp_version_makes_the_pc_need_an_update_first() {
+    use phonelink_core::flags::testing::served;
+    use serde_json::json;
+
+    let above_pc = served([("YPPEnforceVersion", json!(true)), ("YPPMinimumRequiredVersion", json!(9))]);
+    let at_pc = served([("YPPEnforceVersion", json!(true)), ("YPPMinimumRequiredVersion", json!(8))]);
+    let not_enforced = served([("YPPMinimumRequiredVersion", json!(9))]);
+
+    // (flags, platform, YPP version, the PC needs the update, the phone needs it)
+    let cases = [
+        (&above_pc, platform::ANDROID, 7, true, false),
+        (&above_pc, platform::ANDROID, 9, true, false),
+        (&above_pc, platform::ANDROID, 0, true, false),
+        (&above_pc, platform::IOS, 7, false, false),
+        (&at_pc, platform::ANDROID, 7, false, true),
+        (&not_enforced, platform::ANDROID, 7, false, false),
+    ];
+    for (flags, platform, version, pc_needs, phone_needs) in cases {
+        let record = PhoneRecord { platform, ypp_version: version, ..PhoneRecord::new(&phone()) };
+        assert_eq!(record.pc_needs_ypp_update(flags), pc_needs, "platform {platform}, YPP version {version}");
+        assert_eq!(record.needs_ypp_update(flags), phone_needs, "platform {platform}, YPP version {version}");
+    }
+}

@@ -12,8 +12,8 @@ use tracing::debug;
 
 use phonelink_app::{AppLayer, AppOutcome, AppRequest, RequestOptions};
 use phonelink_core::codec::valueset::ValueSet;
-use phonelink_core::config::NanoConfig;
-use phonelink_nano::connect::{Attempt, AttemptError, Exchange, INSTANCE_ID};
+use phonelink_core::flags::Flags;
+use phonelink_nano::connect::{Attempt, AttemptError, Exchange, INSTANCE_ID, flag as nano_flag};
 
 /// The handshake contract version range both sides use.
 const HANDSHAKE_CONTRACT_VERSION: u64 = 6;
@@ -70,10 +70,10 @@ impl NanoHandshake {
         offer
     }
 
-    /// The comma-joined diagnostics hosts, when the configuration names at least two.
-    pub(super) fn diagnostics_from(config: &NanoConfig) -> Option<String> {
-        let hosts: Vec<&str> =
-            config.mirroring_diagnostics_servers.split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
+    /// The comma-joined diagnostics hosts, when the remote flag names at least two.
+    pub(super) fn diagnostics_from(flags: &Flags) -> Option<String> {
+        let servers = flags.string(&nano_flag::DIAGNOSTICS_SERVERS);
+        let hosts: Vec<&str> = servers.split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
         (hosts.len() >= 2).then(|| hosts.join(","))
     }
 }

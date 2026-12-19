@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use phonelink_engine::edge::EdgeError;
 use phonelink_engine::features::screen_mirroring::edge::testing::{PresenterCall, RecordingPresenter};
 use phonelink_engine::features::screen_mirroring::link::LinkEvent;
 use phonelink_engine::features::screen_mirroring::link::testing::{PhoneSide, TestConnector};
@@ -16,12 +17,13 @@ use phonelink_engine::features::screen_mirroring::{
     AudioButton, Details, FocusableState, InputSourceKind, PHONE_SCREEN_PACKAGE, PhoneState, ScreenMirroring,
     ScreenMirroringEvent, WindowState,
 };
+use phonelink_engine::flags::testing::serve;
 use phonelink_engine::nano::channel::blob::BlobChannel;
 use phonelink_engine::nano::channel::message::{InboundMessage, MessageChannel};
 use phonelink_engine::nano::channel::video::VideoFormat;
 use phonelink_engine::nano::channel::{PT_CHANNEL, RawChannel, RawInbound, frame};
 use phonelink_engine::nano::transport::SendMode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::support::app_world::{self, Harness};
@@ -235,12 +237,67 @@ async fn open_orchestrator(side: &mut PhoneSide) -> PhoneMessage {
     let mut orchestrator = PhoneMessage::open(side, "workflow=remote&type=orchestrator", ORCHESTRATOR_OUT).await;
 
     let config = orchestrator.next(scope::CONFIG).await;
+    let tx = json(&config)["transactionId"].as_str().expect("a transactionId").to_string();
+    assert!(is_lower_guid(&tx), "transactionId {tx} is a lower-case GUID");
     assert_eq!(
-        config.body,
-        br#"{"maxMainDisplayFps":0,"appsFeatureType":2,"width":2880,"height":1700,"dpi":192,"hostDisplayWidth":2880,"hostDisplayHeight":1800}"#
+        String::from_utf8(config.body).unwrap(),
+        format!(
+            r#"{{"maxMainDisplayFps":0,"appsFeatureType":2,"width":2880,"height":1700,"dpi":192,"hostDisplayWidth":2880,"hostDisplayHeight":1800,"hostDisplayPpi":0,"transactionId":"{tx}","freeFormEnabled":false}}"#
+        )
     );
     assert_eq!(orchestrator.next(scope::ALWAYS_EXPANDED).await.body, br#"{"isAlwaysInExpandLayout":false}"#);
     orchestrator
+}
+
+fn is_lower_guid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Session `session`'s set-up as a free-form-capable phone without audio, up to the display
+/// configuration on the opened orchestrator; returns the configuration's `transactionId`.
+async fn up_to_config(w: &mut World, session: &str) -> (PhoneSide, PhoneMessage, PhoneMessage, String) {
+    let mut side = tokio::time::timeout(T, w.connector.next()).await.expect("a connection");
+    let permission = grant_permission(w, &mut side, session, None).await;
+    let (name, _, _) = next_workflow(&mut side).await;
+    assert_eq!(name, "remote");
+    let mut orchestrator = PhoneMessage::open(&side, "workflow=remote&type=orchestrator", ORCHESTRATOR_OUT).await;
+    let config = json(&orchestrator.next(scope::CONFIG).await);
+    assert_eq!(config["freeFormEnabled"], false);
+    let tx = config["transactionId"].as_str().unwrap().to_string();
+    (side, permission, orchestrator, tx)
+}
+
+/// The nearby check of a phone that skips its unlock and its verification: done without waiting.
+/// Returns the check's channel, which stays open.
+async fn pass_nearby(side: &mut PhoneSide) -> PhoneMessage {
+    let (name, _, _) = next_workflow(side).await;
+    assert_eq!(name, "nearby");
+    let mut nearby = PhoneMessage::open(side, "workflow=nearby", &[scope::NEARBY_REQUEST_SETTING]).await;
+    let m = json(&nearby.next(scope::NEARBY_REQUEST_SETTING).await);
+    let tx = m["transactionId"].as_str().unwrap();
+    nearby.send(
+        scope::NEARBY_REQUEST_SETTING_RESULT,
+        &format!(
+            r#"{{"isLocked":false,"isSecureLocked":false,"skipUnlock":true,"skipVerification":true,"transactionId":"{tx}"}}"#
+        ),
+    );
+    nearby
+}
+
+/// [`bring_up`] for a phone that runs the nearby check, without audio; also returns the check's channel.
+async fn bring_up_nearby(w: &mut World, session: &str, package: &str) -> (Up, PhoneMessage) {
+    let mut side = tokio::time::timeout(T, w.connector.next()).await.expect("a connection");
+    assert_eq!(side.workflow, "nearby", "the nearby check opens the connection");
+    let nearby = pass_nearby(&mut side).await;
+    let permission = grant_permission(w, &mut side, session, None).await;
+    let mut orchestrator = open_orchestrator(&mut side).await;
+    let launch = json(&orchestrator.next(scope::LAUNCH_APP).await);
+    assert_eq!(launch["sessionId"].as_str(), Some(session));
+
+    let (window, video, input, blob) = open_set(&side, session, package).await;
+    (Up { side, permission, orchestrator, audio: None, window, video, input, _blob: blob }, nearby)
 }
 
 /// The audio workflow's channel, after the PC allows streaming.
@@ -255,11 +312,17 @@ async fn open_audio(side: &mut PhoneSide) -> PhoneMessage {
 
 /// The phone presents the window's first frame and reports its launch: the window connects.
 async fn connect(w: &World, up: &mut Up, id: &str) {
+    connect_window(w, &up.orchestrator, &mut up.video, id).await;
+}
+
+/// The window `id` is shown, and the phone presents its first frame on `video` and reports its launch
+/// on `orchestrator`: the window connects.
+async fn connect_window(w: &World, orchestrator: &PhoneMessage, video: &mut RawChannel, id: &str) {
     w.feature.window_ready(id).unwrap();
-    let first = video_handshake(&mut up.video).await;
-    up.orchestrator.send(scope::APP_LAUNCH_RESULT, &format!(r#"{{"sessionId":"{id}","result":"success"}}"#));
+    let first = video_handshake(video).await;
+    orchestrator.send(scope::APP_LAUNCH_RESULT, &format!(r#"{{"sessionId":"{id}","result":"success"}}"#));
     wait_until(&w.feature, "launched", |f| f.session(id).unwrap().launched).await;
-    up.video.sender().send(SendMode::Reliable, PT_CHANNEL, video_frame(first, b"\0\0\0\x01frame")).unwrap();
+    video.sender().send(SendMode::Reliable, PT_CHANNEL, video_frame(first, b"\0\0\0\x01frame")).unwrap();
     wait_until(&w.feature, "connected", |f| state(f, id) == Some(WindowState::Connected)).await;
 }
 
@@ -423,6 +486,16 @@ async fn phone_screen_from_set_up_to_teardown() {
     wait_until(&w.feature, "locked", |f| state(f, &id) == Some(WindowState::Locked)).await;
     up.orchestrator.send(scope::SET_LOCKED_STATE, r#"{"isLocked":false,"isFolded":false,"canDraw":true}"#);
     wait_until(&w.feature, "unlocked", |f| state(f, &id) == Some(WindowState::Connected)).await;
+
+    // Secure content: logged only while its remote flag is off; the SecureContent state while it is on.
+    up.window.send(scope::SECURE_CONTENT_CHANGED, r#"{"isSecureContent":true}"#);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(state(&w.feature, &id), Some(WindowState::Connected));
+    serve(w.h.app.flags(), [("SecureContent", json!(true))]);
+    up.window.send(scope::SECURE_CONTENT_CHANGED, r#"{"isSecureContent":true}"#);
+    wait_until(&w.feature, "secure content", |f| state(f, &id) == Some(WindowState::SecureContent)).await;
+    up.orchestrator.send(scope::APP_LAUNCH_RESULT, &format!(r#"{{"sessionId":"{id}","result":"success"}}"#));
+    wait_until(&w.feature, "connected again", |f| state(f, &id) == Some(WindowState::Connected)).await;
 
     // Disconnecting: acknowledged, then by reason.
     up.window.send(scope::DISCONNECTING, r#"{"reason":"heat","transactionId":"t-1"}"#);
@@ -638,6 +711,84 @@ async fn notification_v1_and_keyboard_settings() {
 
     w.feature.request_keyboard_settings(InputSourceKind::InputMethod).await.unwrap();
     assert_eq!(early.next(scope::LAUNCH_CUSTOM_INTENT).await.body, br#"{"intentKey":"hardware_keyboard_settings"}"#);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_free_form_phone_acknowledges_the_configuration_before_the_layout_and_the_launch() {
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let id = w.feature.launch_app("com.example.app", None).unwrap();
+    let (_side, _permission, mut orchestrator, tx) = up_to_config(&mut w, &id).await;
+
+    // Answers that acknowledge nothing: another transaction, no free-form state, the other state, a
+    // malformed one. The orchestrator's other messages are answered meanwhile.
+    for body in [
+        r#"{"transactionId":"another","freeFormEnabled":false}"#.to_string(),
+        format!(r#"{{"transactionId":"{tx}"}}"#),
+        format!(r#"{{"transactionId":"{tx}","freeFormEnabled":true}}"#),
+        format!(r#"{{"transactionId":"{tx}","freeFormEnabled":"false"}}"#),
+    ] {
+        orchestrator.send(scope::DEFAULT_VIRTUAL_DISPLAY_SIZE, &body);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(orchestrator.try_next(scope::ALWAYS_EXPANDED).is_none(), "{body} acknowledged the configuration");
+        assert!(orchestrator.try_next(scope::LAUNCH_APP).is_none(), "{body} let the launch go");
+    }
+    orchestrator.send(scope::REQUEST_BLACK_SCREEN_STATE, "");
+    assert_eq!(orchestrator.next(scope::BLACK_SCREEN).await.body, br#"{"blackScreenToggleState":true}"#);
+    assert_eq!(w.feature.status().unwrap().phone_state, PhoneState::Connecting);
+
+    orchestrator.send(
+        scope::DEFAULT_VIRTUAL_DISPLAY_SIZE,
+        &format!(
+            r#"{{"width":1920,"height":1080,"dpi":320,"hostDisplayWidth":2880,"hostDisplayHeight":1800,"hostDisplayPpi":0,"transactionId":"{tx}","freeFormEnabled":false}}"#
+        ),
+    );
+    assert_eq!(orchestrator.next(scope::ALWAYS_EXPANDED).await.body, br#"{"isAlwaysInExpandLayout":false}"#);
+    let launch = json(&orchestrator.next(scope::LAUNCH_APP).await);
+    assert_eq!(launch["sessionId"].as_str(), Some(id.as_str()));
+    assert_eq!(w.feature.status().unwrap().phone_state, PhoneState::Connected);
+
+    // After the set-up both answers are taken and dropped.
+    orchestrator
+        .send(scope::DEFAULT_VIRTUAL_DISPLAY_SIZE, &format!(r#"{{"transactionId":"{tx}","freeFormEnabled":false}}"#));
+    orchestrator.send(scope::DEFAULT_APP_VIDEO_SIZE, r#"{"compactLayoutSize":{"width":1080,"height":2340,"dpi":420}}"#);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(w.feature.status().unwrap().phone_state, PhoneState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unacknowledged_configuration_fails_the_set_up_after_three_seconds_and_stops_remote() {
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let id = w.feature.launch_app("com.example.app", None).unwrap();
+    let (mut side, _permission, mut orchestrator, _tx) = up_to_config(&mut w, &id).await;
+    let sent = tokio::time::Instant::now();
+
+    wait_until(&w.feature, "the set-up failed", |f| f.session(&id).unwrap().details == Details::Error { code: 49 })
+        .await;
+    assert!(sent.elapsed() >= Duration::from_secs(3), "failed after {:?}", sent.elapsed());
+    assert_eq!(w.feature.status().unwrap().phone_error, 49);
+    assert_eq!(json(&recv(&mut side.stops).await)["workflow"], "remote");
+    assert!(orchestrator.try_next(scope::ALWAYS_EXPANDED).is_none(), "no layout without the acknowledgement");
+    assert!(orchestrator.try_next(scope::LAUNCH_APP).is_none(), "no launch without the acknowledgement");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_served_frame_rate_flag_raises_the_display_cap_to_60() {
+    let w = world_with(SAMSUNG_NO_NEARBY & !0x2000, "10", ScreenMirroringConfig::default());
+    serve(w.h.app.flags(), [("AppProxyUseD3D12", json!(true))]);
+
+    let feature = w.feature.clone();
+    tokio::spawn(async move { feature.launch_notification("dropped", -1).await }).await.unwrap().unwrap();
+
+    let mut side = tokio::time::timeout(T, w.connector.next()).await.unwrap();
+    let _ = next_workflow(&mut side).await;
+    let mut permission = PhoneMessage::open(&side, "workflow=permission", &[scope::REQUEST_PERMISSION]).await;
+    let _ = permission.next(scope::REQUEST_PERMISSION).await;
+    permission.send(scope::PERMISSION_STATUS, r#"{"status":"accept"}"#);
+
+    let _ = next_workflow(&mut side).await;
+    let mut orchestrator = PhoneMessage::open(&side, "workflow=remote&type=orchestrator", ORCHESTRATOR_OUT).await;
+    let config = json(&orchestrator.next(scope::CONFIG).await);
+    assert_eq!((config["appsFeatureType"].as_i64(), config["maxMainDisplayFps"].as_i64()), (Some(1), Some(60)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1564,4 +1715,272 @@ async fn mirror_to_pc_outside_the_gates_shows_the_main_window_or_the_apps_view()
     mirror_to_pc(&w, "ms-phone:remoting?launchsource=protocol&packagename=yourphone.phonescreen").await;
     assert_eq!(next_launch_event(&mut w.events).await, ScreenMirroringEvent::ShowMainWindow, "remoting not supported");
     assert!(w.feature.sessions().is_empty());
+}
+
+const NEARBY_NO_AUDIO: i32 = (SAMSUNG_NO_NEARBY & !0x2000) | 0x8000;
+
+fn idle_reads(w: &World) -> usize {
+    w.presenter.idle_reads.load(Ordering::SeqCst)
+}
+
+fn set_idle(w: &World, time_left: Result<Option<i64>, EdgeError>) {
+    *w.presenter.idle.lock().unwrap() = time_left;
+}
+
+fn shows(feature: &ScreenMirroring, id: &str, code: i32) -> bool {
+    feature.session(id).is_some_and(|s| s.state == WindowState::Error && s.details == Details::Error { code })
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_mac_idle_for_its_display_off_time_ends_mirroring_with_89() {
+    let mut w = world(NEARBY_NO_AUDIO);
+    set_idle(&w, Ok(Some(25_000)));
+    let id = w.feature.launch_app("com.example.app", None).unwrap();
+    let (up, _nearby) = bring_up_nearby(&mut w, &id, "com.example.app").await;
+
+    // `remote` opened: a check at once, then one every 10 s at most.
+    wait_until(&w.feature, "the first idle check", |_| idle_reads(&w) == 1).await;
+    tokio::time::sleep(Duration::from_millis(9_900)).await;
+    assert_eq!(idle_reads(&w), 1, "no check before 10 s");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(idle_reads(&w), 2, "the check after 10 s");
+
+    // Less than 10 s left: the next check when it runs out.
+    set_idle(&w, Ok(Some(3_000)));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(idle_reads(&w), 3);
+    set_idle(&w, Ok(Some(0)));
+    tokio::time::sleep(Duration::from_millis(2_900)).await;
+    assert_eq!(idle_reads(&w), 3, "no check before the time left ran out");
+
+    wait_until(&w.feature, "streaming paused", |f| shows(f, &id, 89)).await;
+    assert_eq!(idle_reads(&w), 4);
+    assert!(up.side.closed_by_pc.load(Ordering::SeqCst), "the PC closed the connection");
+
+    // `remote` closed: no check is scheduled.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(idle_reads(&w), 4, "no check without remote");
+    let _ = &mut w.events;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_idle_time_ends_mirroring_with_80() {
+    let mut w = world(NEARBY_NO_AUDIO);
+    let id = w.feature.launch_app("com.example.app", None).unwrap();
+    let (up, _nearby) = bring_up_nearby(&mut w, &id, "com.example.app").await;
+    wait_until(&w.feature, "the first idle check", |_| idle_reads(&w) == 1).await;
+
+    // The power source changed and the idle time cannot be read now.
+    set_idle(&w, Err(EdgeError::Unexpected { message: "no idle time".into() }));
+    w.feature.idle_inputs_changed();
+    wait_until(&w.feature, "disconnected", |f| shows(f, &id, 80)).await;
+    assert!(up.side.closed_by_pc.load(Ordering::SeqCst), "the PC closed the connection");
+    let _ = &mut w.events;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unstable_phone_holds_the_idle_release_until_it_recovers() {
+    let mut w = world(NEARBY_NO_AUDIO);
+    let id = w.feature.launch_app("com.example.app", None).unwrap();
+    let (up, _nearby) = bring_up_nearby(&mut w, &id, "com.example.app").await;
+    wait_until(&w.feature, "the first idle check", |_| idle_reads(&w) == 1).await;
+
+    // A phone-state change requests a check at once.
+    up.side.event(LinkEvent::Unstable);
+    wait_until(&w.feature, "unstable", |f| f.status().unwrap().phone_state == PhoneState::ConnectionUnstable).await;
+    wait_until(&w.feature, "the check on the change", |_| idle_reads(&w) == 2).await;
+
+    // The computer is idle, but the phone is unstable: checked again every 10 s, nothing released.
+    set_idle(&w, Ok(Some(0)));
+    w.feature.idle_inputs_changed();
+    wait_until(&w.feature, "the requested check", |_| idle_reads(&w) == 3).await;
+    tokio::time::sleep(Duration::from_millis(10_100)).await;
+    assert_eq!(idle_reads(&w), 4, "the check 10 s later");
+    assert_eq!(state(&w.feature, &id), Some(WindowState::ConnectionUnstable));
+    assert!(!up.side.closed_by_pc.load(Ordering::SeqCst), "nothing released while unstable");
+
+    up.side.event(LinkEvent::Recovered);
+    wait_until(&w.feature, "streaming paused", |f| shows(f, &id, 89)).await;
+    assert!(up.side.closed_by_pc.load(Ordering::SeqCst));
+    let _ = &mut w.events;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_without_the_nearby_check_is_never_checked_for_idle() {
+    let mut w = world(SAMSUNG_NO_NEARBY & !0x2000);
+    set_idle(&w, Ok(Some(0)));
+    let id = w.feature.launch_app("com.example.app", None).unwrap();
+    let up = bring_up(&mut w, &id, "com.example.app", false).await;
+
+    w.feature.idle_inputs_changed();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(idle_reads(&w), 0);
+    assert_eq!(w.feature.status().unwrap().phone_state, PhoneState::Connected);
+    assert!(!up.side.closed_by_pc.load(Ordering::SeqCst));
+    let _ = &mut w.events;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_initiated_window_is_answered_once_the_configuration_is_acknowledged() {
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let first = w.feature.launch_app("com.example.app", None).unwrap();
+    let (_side, _permission, mut orchestrator, tx) = up_to_config(&mut w, &first).await;
+
+    // The phone asks for a window while the configuration waits: the window opens, the answer waits.
+    orchestrator.send(scope::REQUEST_SESSION, r#"{"packageName":"com.b","transactionId":"T1"}"#);
+    wait_until(&w.feature, "the phone's window", |f| f.sessions().len() == 2).await;
+    let asked = w.feature.sessions().into_iter().find(|s| s.package_name == "com.b").expect("com.b's window");
+    assert!(asked.phone_initiated);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(orchestrator.try_next(scope::REQUEST_SESSION_RESULT).is_none(), "answered before the acknowledgement");
+
+    orchestrator
+        .send(scope::DEFAULT_VIRTUAL_DISPLAY_SIZE, &format!(r#"{{"transactionId":"{tx}","freeFormEnabled":false}}"#));
+    assert_eq!(orchestrator.next(scope::ALWAYS_EXPANDED).await.body, br#"{"isAlwaysInExpandLayout":false}"#);
+    let reply = json(&orchestrator.next(scope::REQUEST_SESSION_RESULT).await);
+    assert_eq!(reply["sessionId"].as_str(), Some(asked.id.as_str()));
+    assert_eq!((reply["transactionId"].as_str(), reply["sessionAlreadyExists"].as_bool()), (Some("T1"), Some(false)));
+    let launch = json(&orchestrator.next(scope::LAUNCH_APP).await);
+    assert_eq!(launch["sessionId"].as_str(), Some(first.as_str()), "launchApp only for the PC's window");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unacknowledged_configuration_leaves_the_phone_initiated_window_unanswered_with_49() {
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let first = w.feature.launch_app("com.example.app", None).unwrap();
+    let (_side, _permission, mut orchestrator, _tx) = up_to_config(&mut w, &first).await;
+
+    orchestrator.send(scope::REQUEST_SESSION, r#"{"packageName":"com.b","transactionId":"T1"}"#);
+    wait_until(&w.feature, "the phone's window", |f| f.sessions().len() == 2).await;
+    let asked = w.feature.sessions().into_iter().find(|s| s.package_name == "com.b").expect("com.b's window");
+
+    wait_until(&w.feature, "the window's error", |f| shows(f, &asked.id, 49)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(orchestrator.try_next(scope::REQUEST_SESSION_RESULT).is_none(), "no answer after the failed wait");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_open_phone_screen_is_raised_and_answered_once_the_configuration_is_acknowledged() {
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let id = w.feature.open_phone_screen().unwrap();
+    let (_side, _permission, mut orchestrator, tx) = up_to_config(&mut w, &id).await;
+    while w.events.try_recv().is_ok() {}
+
+    orchestrator
+        .send(scope::REQUEST_PHONE_SCREEN_SESSION, r#"{"packageName":"yourphone.phonescreen","transactionId":"T2"}"#);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(orchestrator.try_next(scope::REQUEST_SESSION_RESULT).is_none(), "answered before the acknowledgement");
+    assert!(orchestrator.try_next(scope::WAKE_SCREEN).is_none(), "woken before the acknowledgement");
+
+    orchestrator
+        .send(scope::DEFAULT_VIRTUAL_DISPLAY_SIZE, &format!(r#"{{"transactionId":"{tx}","freeFormEnabled":false}}"#));
+    let _ = orchestrator.next(scope::WAKE_SCREEN).await;
+    let reply = json(&orchestrator.next(scope::REQUEST_SESSION_RESULT).await);
+    assert_eq!(reply["sessionId"].as_str(), Some(id.as_str()));
+    assert_eq!(reply["sessionAlreadyExists"].as_bool(), Some(true));
+    assert_eq!(reply["targetScreenLayout"].as_i64(), Some(0));
+
+    let mut raised = false;
+    while let Ok(e) = w.events.try_recv() {
+        raised |= matches!(e, ScreenMirroringEvent::BringToFront { session_id } if session_id == id);
+    }
+    assert!(raised, "the phone-screen window is raised");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_permission_independent_route_waits_for_the_configuration() {
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let first = w.feature.launch_app("com.example.app", None).unwrap();
+    let (_side, _permission, mut orchestrator, tx) = up_to_config(&mut w, &first).await;
+
+    let feature = w.feature.clone();
+    let launch = tokio::spawn(async move { feature.launch_notification("0|com.a|1|tag|10", -1).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(orchestrator.try_next(scope::LAUNCH_NOTIFICATION).is_none(), "sent before the acknowledgement");
+
+    orchestrator
+        .send(scope::DEFAULT_VIRTUAL_DISPLAY_SIZE, &format!(r#"{{"transactionId":"{tx}","freeFormEnabled":false}}"#));
+    let m = json(&orchestrator.next(scope::LAUNCH_NOTIFICATION).await);
+    let launch_tx = m["transactionId"].as_str().unwrap().to_string();
+    orchestrator
+        .send(scope::LAUNCH_NOTIFICATION_RESULT, &format!(r#"{{"launchResult":0,"transactionId":"{launch_tx}"}}"#));
+    launch.await.unwrap().unwrap();
+
+    // A configuration that is never acknowledged: the launch and the keyboard request fail and send nothing.
+    let mut w = world((SAMSUNG_NO_NEARBY & !0x2000) | 0x20000);
+    let first = w.feature.launch_app("com.example.app", None).unwrap();
+    let (_side, _permission, mut orchestrator, _tx) = up_to_config(&mut w, &first).await;
+    let feature = w.feature.clone();
+    let launch = tokio::spawn(async move { feature.launch_notification("k", 0).await });
+    let feature = w.feature.clone();
+    let keyboard = tokio::spawn(async move { feature.request_keyboard_settings(InputSourceKind::InputMethod).await });
+
+    assert!(launch.await.unwrap().is_err(), "the launch fails with the set-up");
+    assert!(keyboard.await.unwrap().is_err(), "the keyboard request fails with the set-up");
+    assert!(orchestrator.try_next(scope::LAUNCH_NOTIFICATION).is_none());
+    assert!(orchestrator.try_next(scope::LAUNCH_CUSTOM_INTENT).is_none());
+}
+
+/// A window the phone opened, with its channel set.
+struct PhoneWindow {
+    id: String,
+    window: PhoneMessage,
+    _channels: (RawChannel, RawChannel, BlobChannel),
+}
+
+/// The phone asks for a window of `package` on the orchestrator and creates its channel set; the window is
+/// shown and connects.
+async fn phone_opens_window(w: &World, up: &mut Up, package: &str, transaction: &str) -> PhoneWindow {
+    let request = format!(r#"{{"packageName":"{package}","transactionId":"{transaction}"}}"#);
+    up.orchestrator.send(scope::REQUEST_SESSION, &request);
+    let reply = json(&up.orchestrator.next(scope::REQUEST_SESSION_RESULT).await);
+    let id = reply["sessionId"].as_str().unwrap().to_string();
+    let (window, mut video, input, blob) = open_set(&up.side, &id, package).await;
+    connect_window(w, &up.orchestrator, &mut video, &id).await;
+    PhoneWindow { id, window, _channels: (video, input, blob) }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_window_the_phones_back_left_behind_closes_when_the_app_opens_again() {
+    let mut w = world(SAMSUNG_NO_NEARBY & !0x2000);
+    let first = w.feature.launch_app("com.example.app", None).unwrap();
+    let mut up = bring_up(&mut w, &first, "com.example.app", false).await;
+
+    // The phone opens com.a, then the user backs out of it on the phone: acknowledged, and Closed.
+    let mut left = phone_opens_window(&w, &mut up, "com.a", "T1").await;
+    left.window.send(scope::DISCONNECTING, r#"{"reason":"ClosedByBack","transactionId":"b"}"#);
+    assert_eq!(left.window.next(scope::DISCONNECTING_RESULT).await.body, br#"{"transactionId":"b"}"#);
+    wait_until(&w.feature, "closed", |f| state(f, &left.id) == Some(WindowState::Closed)).await;
+
+    // The phone opens com.a again in a new window: once it connects, the one left behind closes.
+    let again = phone_opens_window(&w, &mut up, "com.a", "T2").await;
+    wait_until(&w.feature, "the window left behind closed", |f| f.session(&left.id).is_none()).await;
+    assert_eq!(state(&w.feature, &again.id), Some(WindowState::Connected));
+    assert_eq!(state(&w.feature, &first), Some(WindowState::Loading), "another package's window stays");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_closed_for_another_reason_or_reopened_is_not_taken_over() {
+    let mut w = world(SAMSUNG_NO_NEARBY & !0x2000);
+    let first = w.feature.launch_app("com.example.app", None).unwrap();
+    let mut up = bring_up(&mut w, &first, "com.example.app", false).await;
+
+    // Closed by the phone for another reason: no Back mark.
+    let closed = phone_opens_window(&w, &mut up, "com.a", "T1").await;
+    closed.window.send(scope::DISCONNECTING, r#"{"reason":"AppIsClosed","transactionId":"c"}"#);
+    wait_until(&w.feature, "closed", |f| state(f, &closed.id) == Some(WindowState::Closed)).await;
+    let _second = phone_opens_window(&w, &mut up, "com.a", "T2").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(&w.feature, &closed.id), Some(WindowState::Closed), "kept without the Back mark");
+
+    // Closed by Back, then reopened from the computer: the relaunch clears the mark.
+    let back = phone_opens_window(&w, &mut up, "com.b", "T3").await;
+    back.window.send(scope::DISCONNECTING, r#"{"reason":"ClosedByBack","transactionId":"d"}"#);
+    wait_until(&w.feature, "closed", |f| state(f, &back.id) == Some(WindowState::Closed)).await;
+    w.feature.reopen(&back.id).unwrap();
+    let launch = json(&up.orchestrator.next(scope::LAUNCH_APP).await);
+    assert_eq!(launch["sessionId"].as_str(), Some(back.id.as_str()));
+    let _fourth = phone_opens_window(&w, &mut up, "com.b", "T4").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(w.feature.session(&back.id).is_some(), "a reopened window is not taken over");
 }

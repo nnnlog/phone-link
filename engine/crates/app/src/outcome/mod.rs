@@ -34,7 +34,7 @@ pub enum AppOutcome {
     NonDefaultProfile,
     /// `result` 2, 17, 19, 22, missing, any other; every platform rejection.
     Unknown,
-    /// The send, the response wait or the connection wait timed out.
+    /// The send, the response wait or the connection wait timed out, or a wake request timed out.
     TimedOut,
     /// No network.
     InternetError,
@@ -160,26 +160,31 @@ pub fn outcome_for_platform_status(status: &PlatformRequestStatus) -> AppOutcome
     }
 }
 
-/// *send failed → by cause*: no network → internet error; no ack → timed out.
+/// *send failed → by cause*: no network → internet error; no ack, or a wake request that timed out →
+/// timed out.
 pub fn outcome_for_send_failure(cause: &DcgSendStatus) -> AppOutcome {
     match cause {
         DcgSendStatus::HubSendFailed { result: HubSendResult::InternetError, .. }
         | DcgSendStatus::WakeFailed {
             status: WakeStatus::InternetError | WakeStatus::TransportInternetError, ..
         } => AppOutcome::InternetError,
-        DcgSendStatus::TimedOut => AppOutcome::TimedOut,
+        DcgSendStatus::TimedOut | DcgSendStatus::WakeFailed { status: WakeStatus::RequestTimeout, .. } => {
+            AppOutcome::TimedOut
+        }
         DcgSendStatus::Canceled => AppOutcome::Canceled,
         other => AppOutcome::SendFailed(other.clone()),
     }
 }
 
-/// A connection failure reported while the request waited for the connection.
+/// A connection failure reported while the request waited for the connection: no network → internet
+/// error; a wake request that timed out → timed out.
 pub fn outcome_for_connection_failure(failure: ConnectionFailure) -> AppOutcome {
     match failure {
         ConnectionFailure::Hub(OpenStatus::InternetError)
         | ConnectionFailure::Wake(WakeStatus::InternetError | WakeStatus::TransportInternetError) => {
             AppOutcome::InternetError
         }
+        ConnectionFailure::Wake(WakeStatus::RequestTimeout) => AppOutcome::TimedOut,
         other => AppOutcome::ConnectionFailed(other),
     }
 }

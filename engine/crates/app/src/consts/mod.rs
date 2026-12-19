@@ -1,5 +1,5 @@
 //! Vocabulary of the App message layer: routes, `ValueSet` keys, the `contentType` catalog, the
-//! `result` codes and the flag sets the layer reads and writes.
+//! `result` codes, the flag sets the layer reads and writes, and the remote flags it reads.
 
 /// `_route` values this layer owns.
 pub mod route {
@@ -244,6 +244,8 @@ pub mod ypp {
 
     /// The YPP version an Android record holds when the device list has none.
     pub const ANDROID_DEFAULT_VERSION: i32 = 8;
+    /// This PC's own YPP version, which the version check compares with the enforced minimum.
+    pub const PC_VERSION: i64 = 8;
 }
 
 /// `DeviceAssetCategory`, the connect response's `attributes.assetCategory`.
@@ -286,6 +288,22 @@ pub mod priority {
     pub const LOW: u32 = 100;
     /// Inbound answers.
     pub const RESPONSE: u32 = MEDIUM;
+}
+
+/// The remote flags this layer reads, with their compiled defaults.
+pub mod flag {
+    use phonelink_core::flags::{BoolFlag, IntFlag};
+
+    /// The connect's `configuration.SyncSkipMetadataForAuto`.
+    pub const SYNC_SKIP_METADATA_FOR_AUTO: BoolFlag = BoolFlag::on_read("SyncSkipMetadataForAuto", false);
+    /// The connect's `configuration.yppPresenceFlowConfig`.
+    pub const PRESENCE_FLOW: BoolFlag = BoolFlag::on_read("YPPPresenceFlow", false);
+    /// More whole seconds than this must pass between two connects on `Connected`.
+    pub const CONNECTED_COOLDOWN_SECS: IntFlag = IntFlag::on_read("ConnectRequestOnYppConnectCoolOff", 60);
+    /// This PC's and an Android phone's YPP versions are checked against [`MINIMUM_YPP_VERSION`].
+    pub const ENFORCE_YPP_VERSION: BoolFlag = BoolFlag::on_read("YPPEnforceVersion", false);
+    /// The lowest YPP version a phone's Link to Windows may report while the check is on.
+    pub const MINIMUM_YPP_VERSION: IntFlag = IntFlag::on_read("YPPMinimumRequiredVersion", 4);
 }
 
 /// The HRESULT the engine's `message` text ends with when it rejects malformed content.

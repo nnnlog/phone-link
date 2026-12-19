@@ -1,5 +1,5 @@
 //! The Notifications settings pane's actions: the access requests it sends to the phone, the apps'
-//! settings it asks for when shown, and each app's choice.
+//! settings it asks for when shown, each app's choice, and the default for apps.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -7,13 +7,18 @@ use std::sync::Arc;
 use cxx_qt::Threading;
 use phonelink_engine::api::FeatureApiError;
 use phonelink_engine::api::engine::Engine;
+use phonelink_engine::api::notifications::{
+    AppNotificationOverride, NotificationPreferencesChange, NotificationPreferencesSource,
+};
 use tracing::{info, warn};
 
 use super::app_commands::app_request;
 use super::failures::{app_outcome_later, error_text};
+use super::phone_id;
 use super::state::PaneRequest;
 use crate::engine_bridge::EngineBridge;
 use crate::engine_bridge::features::Failure;
+use crate::l10n::translated;
 use crate::user_text;
 use crate::views::notifications::AppChoice;
 
@@ -100,6 +105,82 @@ impl EngineBridge {
             app_outcome_later(&thread, title, app.name, result);
             let _ = thread.queue(move |mut bridge| {
                 bridge.as_mut().notifications_mut().pending_apps.remove(&package);
+                bridge.emit_changed();
+            });
+        });
+    }
+}
+
+impl EngineBridge {
+    /// Sets the default for apps (`arg` is the choice's name). The apps whose choice is the current
+    /// default follow the new one; the others keep their own. Every app's choice is sent to the phone,
+    /// which can take a moment: the pop-up waits meanwhile.
+    pub(super) fn set_default_choice(mut self: Pin<&mut Self>, engine: Arc<Engine>, arg: &str) {
+        let Some(choice) = AppChoice::parse(arg) else {
+            warn!("notifications.setDefaultChoice: unknown choice");
+            return;
+        };
+        if self.areas.notifications.default_pending {
+            return;
+        }
+        let Some(state) = self.areas.notifications.state.as_ref().filter(|s| s.quiet_by_default) else { return };
+        let current = state.default_preference;
+        let new = choice.flags(current);
+        if new == current {
+            return;
+        }
+
+        let title = "Couldn't Change the Default for Apps";
+        let Some(phone) = phone_id(&engine) else { return };
+        let packages: Vec<String> = self
+            .areas
+            .notifications
+            .known_apps
+            .get(&phone)
+            .map(|apps| apps.keys().cloned().collect())
+            .unwrap_or_default();
+        let api = engine.clone().notifications();
+        let mut overrides = Vec::new();
+        let mut default_matching = Vec::new();
+        for package_name in packages {
+            let flags = match api.app_setting(package_name.clone()) {
+                Ok(setting) => setting.flags,
+                Err(e) => {
+                    self.report(&e, title);
+                    return;
+                }
+            };
+            if AppChoice::of(flags) == AppChoice::of(current) {
+                default_matching.push(package_name);
+            } else {
+                overrides.push(AppNotificationOverride { package_name, flags });
+            }
+        }
+        let change = NotificationPreferencesChange {
+            source: NotificationPreferencesSource::SettingsDialog,
+            overrides,
+            default_matching,
+            new_default: Some(new),
+        };
+
+        self.as_mut().notifications_mut().default_pending = true;
+        self.as_mut().emit_changed();
+
+        let thread = self.qt_thread();
+        self.runtime.spawn(async move {
+            let result = engine.notifications().apply_preferences(change).await;
+            let _ = thread.queue(move |mut bridge| {
+                bridge.as_mut().notifications_mut().default_pending = false;
+                match result {
+                    Ok(result) if result.failed > 0 => {
+                        warn!(failed = result.failed, "default app notification settings did not all reach the phone");
+                        let text = translated("Some apps' settings didn't reach your phone.");
+                        bridge.as_mut().show_failure(Failure::new(title, text));
+                    }
+                    Ok(_) => {}
+                    Err(e) => bridge.as_mut().report(&e, title),
+                }
+                bridge.as_mut().reload_notification_state();
                 bridge.emit_changed();
             });
         });

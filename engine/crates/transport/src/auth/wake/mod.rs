@@ -133,13 +133,15 @@ impl AuthService {
 
 /// The wake status of a failed `/Dispatcher/Wake` (the wake effects of the DCG status mapping).
 ///
-/// A transport failure whose cause is the network is `InternetError` and a timed-out one
-/// `Cancelled`; every status the mapping names no other result for — a transport failure of no
-/// class among them — is `Failure`.
+/// A transport failure whose cause is the network is `InternetError`, one the resilience policy
+/// timed out `RequestTimeout` and one the HTTP client's bound timed out `Cancelled`; every status
+/// the mapping names no other result for — a transport failure of no class among them — is
+/// `Failure`.
 pub fn dispatcher_status(e: &RestError) -> WakeStatus {
     use ServiceRequestStatus as S;
     match e.status() {
         Some(S::InternetError) => WakeStatus::InternetError,
+        Some(S::RequestTimeout) => WakeStatus::RequestTimeout,
         Some(S::Cancelled) => WakeStatus::Cancelled,
         Some(S::NotFoundError) => WakeStatus::DeviceNotFoundError,
         Some(S::UnsupportedMarketError) => WakeStatus::IncompatibleRegionError,
@@ -164,7 +166,7 @@ fn token_status(e: &AuthError) -> WakeStatus {
         e if e.is_internet_unavailable() => WakeStatus::InternetError,
         AuthError::Rest(rest) => match **rest {
             RestError::Status(_)
-            | RestError::Transport { cause: TransportCause::TimedOut, .. }
+            | RestError::Transport { cause: TransportCause::TimedOut | TransportCause::PolicyTimeout, .. }
             | RestError::Policy { failure: PolicyFailure::BrokenCircuit { .. }, .. } => WakeStatus::Unauthorized,
             _ => WakeStatus::Failure,
         },

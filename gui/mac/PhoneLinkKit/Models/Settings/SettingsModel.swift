@@ -236,6 +236,60 @@ public final class SettingsModel {
         }
     }
 
+    /// The choices the default for apps offers: an app that follows it is always listed.
+    public static let defaultChoices: [SettingsNotificationChoice] = [.bannersAndList, .listOnly]
+
+    /// How notifications reach this Mac from apps without a choice of their own; `nil` when the phone's
+    /// apps all show banners by default and there is no default to choose.
+    public var defaultChoice: SettingsNotificationChoice? {
+        guard let state = notificationsState, state.quietByDefault else { return nil }
+        return SettingsNotificationChoice(state.defaultPreference)
+    }
+
+    /// A change of the default waits for the phone.
+    public private(set) var defaultPending = false
+
+    /// Sets the default for apps. The apps whose choice is the current default follow the new one; the
+    /// others keep their own. Every app's choice is sent to the phone, which can take a moment.
+    public func setDefaultChoice(_ choice: SettingsNotificationChoice) async {
+        guard !defaultPending, let state = notificationsState, state.quietByDefault else { return }
+        let current = state.defaultPreference
+        let new = choice.flags(keeping: current)
+        guard new != current else { return }
+
+        let following = notificationApps.filter { $0.choice == SettingsNotificationChoice(current) }
+        let others = notificationApps.filter { $0.choice != SettingsNotificationChoice(current) }
+        let change = NotificationPreferencesChange(
+            source: .settingsDialog,
+            overrides: others.map { AppNotificationOverride(packageName: $0.packageName, flags: $0.flags) },
+            defaultMatching: following.map(\.packageName),
+            newDefault: new
+        )
+
+        defaultPending = true
+        defer {
+            defaultPending = false
+            reloadNotifications()
+            reloadApps()
+        }
+
+        let title = String(localized: "Couldn't Change the Default for Apps")
+        do {
+            let result = try await notifications.applyPreferences(change: change)
+            if result.failed > 0 {
+                Self.log.error("default app notification setting not sent for \(result.failed, privacy: .public) apps")
+                failure = SettingsFailure(
+                    title: title, message: String(localized: "Some apps' settings didn't reach your phone.")
+                )
+            }
+        } catch FeatureApiError.NotStarted {
+            markUnavailable()
+        } catch {
+            Self.log.error("default app notification setting not changed: \(error: error)")
+            failure = SettingsFailure(title: title, message: UserText.describe(error))
+        }
+    }
+
     /// Asks the phone for notification access.
     public func requestNotificationAccess() async {
         await request(.notificationAccess) { try await notifications.requestAccess() }
@@ -350,15 +404,6 @@ public final class SettingsModel {
         get { photosState?.consent ?? false }
         set {
             change { try photos.setConsent(on: newValue) }
-            reloadPhotos()
-        }
-    }
-
-    /// "Notify me about new photos".
-    public var notifiesPhotos: Bool {
-        get { photosState?.newPhotoNotifications ?? false }
-        set {
-            change { try photos.setNewPhotoNotifications(on: newValue) }
             reloadPhotos()
         }
     }

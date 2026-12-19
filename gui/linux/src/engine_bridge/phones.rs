@@ -32,10 +32,10 @@ impl EngineBridge {
         self.as_mut().set_phones_json(QString::from(Value::Array(json).to_string().as_str()));
     }
 
-    /// Reads the selected phone again: its name, whether it is connected, and whether Link to Windows
-    /// turned off every feature for this computer.
+    /// Reads the selected phone again: its name, whether it is connected, whether Link to Windows
+    /// turned off every feature for this computer, and whether Link to Windows is too old for it.
     ///
-    /// The last is kept in the phone's record, so it holds from the start, not only from the event that
+    /// The turned-off state is kept in the phone's record, so it holds from the start, not only from the event that
     /// reports a change. Without a phone, or when the read fails, the last phone read stays shown.
     pub(super) fn reload_phone(mut self: Pin<&mut Self>) {
         let Some(engine) = self.engine.clone() else { return };
@@ -44,6 +44,8 @@ impl EngineBridge {
                 self.as_mut().set_phone_name(QString::from(info.name.as_str()));
                 self.as_mut().set_phone_connected(info.connected);
                 self.as_mut().set_features_disabled(info.all_features_disabled);
+                self.as_mut().set_needs_ltw_update(info.needs_link_to_windows_update);
+                self.as_mut().set_needs_app_update(info.needs_app_update);
             }
             Err(FeatureApiError::NotStarted | FeatureApiError::NoPhone) => {}
             Err(e) => info!(error = %e, "the phone was not read; the last one read stays shown"),

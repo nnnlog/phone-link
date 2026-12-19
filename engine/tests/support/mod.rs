@@ -19,6 +19,7 @@ pub mod notifications_world;
 pub mod photos_world;
 pub mod platform_world;
 pub mod relay_world;
+pub mod remote_config_world;
 pub mod remote_control_world;
 pub mod remote_snipping_world;
 pub mod scripted_phone;

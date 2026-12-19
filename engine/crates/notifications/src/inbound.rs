@@ -22,9 +22,9 @@ use phonelink_core::codec::valueset::{Value, ValueSet};
 use phonelink_core::types::DcgClient;
 
 use super::item::NotificationItem;
-use super::presentation::{self, DecisionInput, ThrottleDecision};
+use super::presentation::{self, DecisionInput, ThrottleConfig, ThrottleDecision};
 use super::settings::AppFlags;
-use super::store::{self, BatchEffects, BatchPlan};
+use super::store::{self, BatchEffects, BatchPlan, StoredVersion};
 use super::wire::{CONTENT_TYPE, key, operation};
 use super::{Inner, NotificationsEvent, app_list_supported, device_permission, value_text};
 
@@ -188,11 +188,11 @@ impl Inner {
         self.withdraw(phone, effects.purged.iter().map(|r| r.key.clone()));
 
         let removed: HashSet<&str> = effects.removed.iter().map(|r| r.key.as_str()).collect();
-        let candidates: Vec<(&NotificationItem, bool)> = items
+        let candidates: Vec<(&NotificationItem, Option<&StoredVersion>)> = items
             .iter()
             .zip(&effects.upserted)
             .filter(|((item, _, op), _)| *op == operation::NEW_NOTIFICATION && !removed.contains(item.key.as_str()))
-            .map(|((item, _, _), up)| (item, up.is_new))
+            .map(|((item, _, _), up)| (item, up.previous.as_ref()))
             .collect();
 
         if !candidates.is_empty() {
@@ -219,7 +219,7 @@ impl Inner {
         &self,
         app: &AppLayer,
         phone: &DcgClient,
-        candidates: &[(&NotificationItem, bool)],
+        candidates: &[(&NotificationItem, Option<&StoredVersion>)],
     ) -> Result<(), phonelink_features::StoreError> {
         let Some(record) = app.phone_record().filter(|r| r.phone().is_same_client(phone)) else {
             return Ok(());
@@ -229,21 +229,32 @@ impl Inner {
         let pc_permission = Self::pc_permission(&db)?;
         let per_app = app_list_supported(&record);
         let muted_all = self.muted_all(&db)?;
-        let throttling = self.config.toast_throttling && Self::throttling_enabled(&db)?;
+        let flags = &self.flags;
+        let throttling = flags.bool(&presentation::THROTTLING) && Self::throttling_enabled(&db)?;
 
         let key_window = app.is_foreground();
         let now = self.clock.now();
         let now_ms = self.now_ms();
         let now_ticks = phonelink_core::time::ticks_from_unix_ms(now_ms);
-        let throttle_cfg = super::throttle_config(&self.config);
+        let throttle_cfg = ThrottleConfig::from_flags(flags);
 
-        for (item, is_new) in candidates {
+        for (item, previous) in candidates {
             let (flags, mute_ticks) =
                 if per_app { self.app_flags(&db, &item.package_name)? } else { (AppFlags::ALL, 0) };
             let duplicate = self.with_phone(phone, |p| p.dedupe.check(item, now, self.config.dedupe_window));
             let group = item.is_read_only_group_message();
+            let unchanged = match previous {
+                Some(p) if item.only_alert_once() && item.has_multi_line_content() => {
+                    let stored = NotificationItem::parse(&p.json).map_err(|e| {
+                        phonelink_features::StoreError::Corrupt(format!("stored notification: {}", e.reason()))
+                    })?;
+                    item.unchanged_from(&stored, &p.package_name)
+                }
+                _ => false,
+            };
             let input = DecisionInput {
-                is_new: *is_new,
+                is_new: previous.is_none(),
+                unchanged,
                 duplicate,
                 pc_permission,
                 device_permission: device_permission(&record),
@@ -284,7 +295,7 @@ impl Inner {
                         phone,
                         app_name,
                         &item.package_name,
-                        self.config.throttling_cooldown,
+                        throttle_cfg.cooldown,
                         notice_alert,
                     )),
                     _ => warn!("paused notice not posted; the throttled app has no name"),

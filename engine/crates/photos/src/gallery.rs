@@ -56,7 +56,7 @@ impl Photos {
     /// An item became visible: without thumbnail or full bytes, its thumbnail is fetched (one id per
     /// trigger, batched by the dispatcher). Nothing with optimized thumbnails.
     pub fn on_item_visible(&self, id: i64) -> Result<(), PhotosError> {
-        if self.inner.config.media_optimized_thumbnails {
+        if self.inner.optimized_thumbnails() {
             return Ok(());
         }
 
@@ -72,7 +72,7 @@ impl Photos {
     /// A grid layout pass with these visible items: with optimized thumbnails, one batch for
     /// every one of them lacking an image. Nothing otherwise.
     pub fn on_grid_layout(&self, visible: &[i64]) -> Result<(), PhotosError> {
-        if !self.inner.config.media_optimized_thumbnails {
+        if !self.inner.optimized_thumbnails() {
             return Ok(());
         }
         let (_, ps) = self.current()?;

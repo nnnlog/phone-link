@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::flags::Flags;
+
 /// Failure reported by an OS-edge implementation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum EdgeError {
@@ -30,11 +32,11 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for EdgeError {
     }
 }
 
-/// Persistent private storage for the identity and enrollment state that must survive a restart, and
-/// for the App layer's per-install and per-phone records.
+/// Persistent private storage for the identity and enrollment state that must survive a restart, for
+/// the App layer's per-install and per-phone records, and for the remote flags' configuration.
 ///
 /// macOS: Keychain; CLI: one `0600` file per key. Keys are `/`-separated names owned by the layer
-/// that writes them (`auth/…`, `app/…`).
+/// that writes them (`auth/…`, `app/…`, `remote-config/…`).
 #[uniffi::export(with_foreign)]
 pub trait SecureStore: Send + Sync {
     /// The value stored under `key`; `None` when there is none.
@@ -184,6 +186,8 @@ pub struct Edges {
     /// Overrides the account-service transport (tests inject a fake); `None` uses the production
     /// HTTPS transport to `login.live.com`.
     pub token_transport: Option<Arc<dyn TokenTransport>>,
+    /// The served configuration every flag reader evaluates against; one per process.
+    pub flags: Flags,
 }
 
 /// The keys of one identity's stack inside the shared store: every key is stored as
@@ -283,6 +287,7 @@ pub mod testing {
 
     use super::standins::{FixedLock, FixedReachability, RefusingWebSignIn};
     use super::{Clock, EdgeError, Edges, HostInfo, LockState, SecureStore, SystemClock};
+    use crate::flags::Flags;
     use crate::sync::MutexExt;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -384,6 +389,7 @@ pub mod testing {
             clock: Arc::new(SystemClock),
             web_sign_in: Arc::new(RefusingWebSignIn),
             token_transport: None,
+            flags: Flags::default(),
         }
     }
 }

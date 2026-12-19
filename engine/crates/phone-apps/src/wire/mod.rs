@@ -9,6 +9,7 @@ use phonelink_app::Malformed;
 use phonelink_app::consts::{key as app_key, result_code};
 use phonelink_app::rejection_message;
 use phonelink_core::codec::valueset::{Value, ValueSet};
+use phonelink_core::flags::IntFlag;
 
 use phonelink_features::shared::launch_gates::recent_apps_supported_by;
 
@@ -429,6 +430,10 @@ pub fn is_absolute_uri(uri: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
+
+/// The remote flag of the Office desktop-URI rewrite, on while it evaluates to [`OFFICE_REWRITE_ON`].
+pub const OFFICE_REWRITE: IntFlag = IntFlag::on_read("AAOWC53", 0);
+pub const OFFICE_REWRITE_ON: i64 = 3500;
 
 /// The desktop URI a recent entry may keep, before the checks that it is an absolute URI (a message
 /// with an entry whose candidate is not one is refused) and that an installed application opens it.

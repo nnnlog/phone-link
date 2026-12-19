@@ -364,4 +364,26 @@ struct MirrorPresenterAdapterTests {
         #expect(!adapter.videoFrame(sessionId: "s", data: Data([0, 0, 1, 0x65, 1, 2, 3]), keyframe: true))
         #expect(!adapter.videoFrame(sessionId: "s", data: Data(), keyframe: false))
     }
+
+    @Test func theIdleTimeLeftIsTheDisplaySleepTimeLessTheIdleTime() {
+        let cases: [(minutes: Int64, idleSeconds: Int64, left: Int64)] = [
+            (10, 0, 600_000),
+            (10, 599, 1000),
+            (10, 600, 0),
+            (10, 700, -100_000),
+            // 0 minutes: the display never sleeps, and the Mac counts as idle after 300 s.
+            (0, 0, 300_000),
+            (0, 300, 0),
+        ]
+
+        for c in cases {
+            let left = MirrorPresenterAdapter.timeLeft(displaySleepMinutes: c.minutes, idleNanoseconds: c.idleSeconds * 1_000_000_000)
+            #expect(left == c.left, "\(c.minutes) min, idle \(c.idleSeconds) s")
+        }
+    }
+
+    /// The real sources: the Display Sleep setting of the current power source and the HID idle time.
+    @Test func thisMacAnswersItsIdleTimeLeft() throws {
+        #expect(try MirrorPresenterAdapter().idleTimeLeft() != nil)
+    }
 }

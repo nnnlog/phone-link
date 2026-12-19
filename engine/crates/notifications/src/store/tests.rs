@@ -17,14 +17,15 @@ fn upserts_keep_pinned_state_and_local_id() {
     let db = db();
     let (a, ja) = item("a", 10);
     let effects = apply_batch(&db, &BatchPlan { upserts: vec![(&a, &ja, 1)], ..Default::default() }).unwrap();
-    assert!(effects.upserted[0].is_new);
+    assert!(effects.upserted[0].is_new());
 
     let before = row_by_key(&db, "a").unwrap().unwrap();
     set_state(&db, "a", pinned::PINNED).unwrap();
 
     let (a2, ja2) = item("a", 20);
     let effects = apply_batch(&db, &BatchPlan { upserts: vec![(&a2, &ja2, 3)], ..Default::default() }).unwrap();
-    assert!(!effects.upserted[0].is_new);
+    let previous = StoredVersion { package_name: "com.a".to_string(), json: ja.clone() };
+    assert_eq!(effects.upserted[0].previous, Some(previous), "the row as it was before the update");
 
     let after = row_by_key(&db, "a").unwrap().unwrap();
     assert_eq!((after.post_time, after.state, &after.anonymous_id), (20, pinned::PINNED, &before.anonymous_id));

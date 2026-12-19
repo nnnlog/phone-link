@@ -804,24 +804,6 @@ import UniformTypeIdentifiers
         #expect(rig.model.prompt == nil)
     }
 
-    @Test func aClickedNewPhotoNotificationOpensTheFullImage() async throws {
-        let rig = PhotosRig()
-        defer { rig.removeFiles() }
-        let bytes = Data("new photo".utf8)
-        rig.api.update {
-            $0.fullImages[5] = bytes
-            $0.names[5] = PhotoFileName(stem: "PXL_20261021", extension: ".jpg")
-        }
-
-        rig.hub.post(.photos(change: .openImage(id: 5)))
-        #expect(await eventually { rig.opened.count == 1 })
-        let opened = try #require(rig.opened.first)
-        #expect(opened.app == nil)
-        #expect(opened.file.lastPathComponent == "PXL_20261021.jpg")
-        #expect(try Data(contentsOf: opened.file) == bytes)
-        #expect(rig.api.fullImageReadsOnMainThread == 0)
-    }
-
     @Test func aCopyThatArrivesAfterTheClipboardChangedLeavesItAlone() async {
         let rig = PhotosRig()
         defer { rig.removeFiles() }
@@ -999,15 +981,6 @@ import UniformTypeIdentifiers
         #expect(rig.model.openWithContentType(of: 2) == .mpeg4Movie)
         await rig.model.open(2)?.value
         #expect(rig.opened.map(\.file.lastPathComponent) == ["VID_0002.mp4"])
-
-        // A clicked new-photo notification of such a name opens nothing either.
-        rig.api.update {
-            $0.names[5] = PhotoFileName(stem: "Sneaky", extension: ".webloc")
-            $0.fullImages[5] = Data("url".utf8)
-        }
-        rig.hub.post(.photos(change: .openImage(id: 5)))
-        #expect(!rig.api.calls.contains(.fullImage(5)))
-        #expect(rig.opened.count == 1)
     }
 
     // MARK: Permission requests
@@ -1162,7 +1135,6 @@ private func photosState(
         fullAccessReminder: reminder,
         deletionAllowed: true,
         deleteAvailable: deleteAvailable,
-        newPhotoNotifications: true,
         syncing: false,
         upToDate: true,
         lastSyncMs: nil
@@ -1390,5 +1362,4 @@ private final class PhotosFakeApi: PhotosApiProtocol, @unchecked Sendable {
     func dismissFullAccessReminder() throws { record(.dismissFullAccessReminder) }
     func setConsent(on: Bool) throws { record(.setConsent(on)) }
     func setDeletionAllowed(on: Bool) throws {}
-    func setNewPhotoNotifications(on: Bool) throws {}
 }

@@ -17,9 +17,9 @@ fn reason_mapping() {
 }
 
 #[test]
-fn the_outbound_request_is_a_protobuf_with_the_stops_trace_and_no_reason() {
+fn the_outbound_request_is_a_protobuf_with_the_stops_trace_and_reason() {
     let trace = TraceContext::new_root(vec![("ypScenarioId".into(), "StopSession".into())]);
-    let message = disconnect_request_message(&trace);
+    let message = disconnect_request_message(StopKind::Default, &trace);
 
     assert_eq!(message.message_type, MessageType::Platform);
     assert_eq!(message.route(), Some(route::PLATFORM_DISCONNECT_REQUEST));
@@ -28,4 +28,11 @@ fn the_outbound_request_is_a_protobuf_with_the_stops_trace_and_no_reason() {
     let body = PlatformDisconnectRequest::decode(message.payload.as_slice()).expect("protobuf");
     assert_eq!(body.reason, PlatformDisconnectRequestReason::Unspecified as i32);
     assert_eq!(body.trace_context, Some(proto_trace(&trace)));
+}
+
+#[test]
+fn the_lock_stop_says_pc_lock() {
+    let message = disconnect_request_message(StopKind::PcLock, &TraceContext::new_root(Vec::new()));
+    let body = PlatformDisconnectRequest::decode(message.payload.as_slice()).expect("protobuf");
+    assert_eq!(body.reason, PlatformDisconnectRequestReason::PcLock as i32);
 }

@@ -185,22 +185,13 @@ pub struct NewMessageLimits {
 
 /// The download state of a part.
 pub(super) fn part_state(inner: &Inner, content_type: &str, has_bytes: bool, is_mms: bool) -> PartState {
-    let cfg = &inner.config;
     let family = inner.edges.file_types.family(content_type.to_string());
 
     if is_mms && family == FileFamily::Text {
         return PartState::Hidden;
     }
 
-    let supported = match family {
-        FileFamily::Text | FileFamily::Image => true,
-        FileFamily::VCard => cfg.vcard_parts_enabled,
-        FileFamily::Audio => cfg.audio_parts_enabled,
-        FileFamily::Video => cfg.video_parts_enabled,
-        FileFamily::Document => cfg.document_parts_enabled,
-        FileFamily::Other => false,
-    };
-    if !supported {
+    if !send::family_supported(&inner.flags, family) {
         return PartState::Unsupported;
     }
 

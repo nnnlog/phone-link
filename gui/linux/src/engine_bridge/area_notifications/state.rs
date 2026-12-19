@@ -46,6 +46,8 @@ pub(in crate::engine_bridge) struct State {
     /// The list column's own access request runs; once granted, it turns this computer's switch on.
     pub(super) requesting_access: bool,
     pub(super) pane_requests: HashSet<PaneRequest>,
+    /// A change of the default for apps waits for the phone.
+    pub(super) default_pending: bool,
     /// Apps whose change in the settings pane waits for the phone, with the flags the user chose.
     pub(super) pending_apps: HashMap<String, AppNotificationFlags>,
     /// Every app the list has shown, by phone id, package → name: an app set to Off leaves the list,

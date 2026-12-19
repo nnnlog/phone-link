@@ -36,7 +36,7 @@ impl ConnectContributor for PhotosContributor {
         c.configuration.insert(key::MEDIA_INFO_SYNC, ctx.record.platform == platform::ANDROID);
         c.configuration.insert(key::PHOTOS_LEGACY_SYNC, false);
         c.configuration.insert(key::MEDIA_INFO_SNAPSHOT_SIZE, config.media_info_snapshot_size);
-        c.configuration.insert(key::AUTO_HYDRATED_THUMBNAILS_COUNT, config.auto_hydrated_thumbnails_count);
+        c.configuration.insert(key::AUTO_HYDRATED_THUMBNAILS_COUNT, self.inner.auto_hydrated_thumbnails());
 
         if ctx.record.has_capability(capability::PHOTOS) {
             match self.inner.phone_state(ctx.phone).and_then(|ps| store::state(&ps.db)) {

@@ -12,9 +12,10 @@ use tracing::warn;
 
 use phonelink_core::codec::valueset::{Value, ValueSet};
 use phonelink_core::config::AppConfig;
+use phonelink_core::flags::Flags;
 use phonelink_core::types::{DcgClient, DeviceInfoItem, Environment};
 
-use super::consts::{asset_category, capability, permission, platform, status, ypp};
+use super::consts::{asset_category, capability, flag, permission, platform, status, ypp};
 
 mod custom_data;
 mod persist;
@@ -342,6 +343,25 @@ impl PhoneRecord {
 
     pub fn phone(&self) -> DcgClient {
         DcgClient::new(self.phone_id.clone(), self.environment)
+    }
+
+    /// This PC needs an update for this phone: while the remote flags enforce a minimum YPP version
+    /// above the PC's own, every Android phone. Checked before [`Self::needs_ypp_update`].
+    pub fn pc_needs_ypp_update(&self, flags: &Flags) -> bool {
+        self.platform == platform::ANDROID
+            && flags.bool(&flag::ENFORCE_YPP_VERSION)
+            && ypp::PC_VERSION < flags.int(&flag::MINIMUM_YPP_VERSION)
+    }
+
+    /// Link to Windows on this phone needs an update for its YPP version: while the remote flags
+    /// enforce a minimum and this PC meets it, an Android phone whose YPP version is above `0` and
+    /// below that minimum.
+    pub fn needs_ypp_update(&self, flags: &Flags) -> bool {
+        self.platform == platform::ANDROID
+            && !self.pc_needs_ypp_update(flags)
+            && self.ypp_version > 0
+            && flags.bool(&flag::ENFORCE_YPP_VERSION)
+            && i64::from(self.ypp_version) < flags.int(&flag::MINIMUM_YPP_VERSION)
     }
 
     /// The phone's contract version: `3.99` (the PC's) for an Android phone until a connect

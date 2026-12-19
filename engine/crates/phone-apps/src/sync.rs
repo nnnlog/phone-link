@@ -214,13 +214,16 @@ impl Processor {
     /// installed application must open it.
     fn desktop_uris(&self, items: &Items) -> Vec<DesktopUri> {
         let Some(recent) = &items.recent else { return Vec::new() };
+        let office_rewrite = self.inner.flags.int(&wire::OFFICE_REWRITE) == wire::OFFICE_REWRITE_ON;
         recent
             .entries
             .iter()
             .map(|e| {
-                let Some(candidate) = e.desktop_uri.as_deref().and_then(|uri| {
-                    wire::desktop_uri_candidate(&e.package_name, uri, self.inner.config.office_desktop_uri_rewrite)
-                }) else {
+                let Some(candidate) = e
+                    .desktop_uri
+                    .as_deref()
+                    .and_then(|uri| wire::desktop_uri_candidate(&e.package_name, uri, office_rewrite))
+                else {
                     return DesktopUri::None;
                 };
                 if !wire::is_absolute_uri(&candidate) {

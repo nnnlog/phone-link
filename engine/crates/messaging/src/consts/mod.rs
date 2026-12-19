@@ -1,8 +1,8 @@
 //! Vocabulary of the messaging feature.
 //!
 //! It covers the route, `contentType`s, `ValueSet` keys, `MessagingCapabilities`, the identity,
-//! timestamp and other enumerations, `SendMessageFailureReason` (of the send response) and the
-//! protocol's numeric limits.
+//! timestamp and other enumerations, `SendMessageFailureReason` (of the send response), the
+//! protocol's numeric limits and the remote flags the feature reads.
 
 /// The feature's store name and notification-id prefix.
 pub const FEATURE: &str = "messaging";
@@ -363,6 +363,16 @@ impl SendMessageFailureReason {
             Other(v) => v,
         }
     }
+}
+
+/// The remote flags that let audio, video, document and contact-card parts be downloaded and sent.
+pub mod flag {
+    use phonelink_core::flags::BoolFlag;
+
+    pub const AUDIO_PARTS: BoolFlag = BoolFlag::on_read("MessagingAudio", false);
+    pub const VIDEO_PARTS: BoolFlag = BoolFlag::on_read("MessagingVideo", false);
+    pub const DOCUMENT_PARTS: BoolFlag = BoolFlag::on_read("MessagingDocument", false);
+    pub const VCARD_PARTS: BoolFlag = BoolFlag::on_read("MessagingVCard", false);
 }
 
 #[cfg(test)]

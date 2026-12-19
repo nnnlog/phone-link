@@ -1,26 +1,26 @@
 //! `/SessionValidation`, its sequence, and the per-partner context source.
 //!
 //! The PC is the requester only (the route has no PC subscriber, so the router rejects an inbound one).
-//! Validation is gated by `PlatformConfig::session_validation_enabled` (on by default), runs once per
-//! partner connect, is shared by concurrent callers, is cached per partner on success, and is never
-//! retried inside the handshake; it never tears down the session.
+//! Validation runs once per partner connect, is shared by concurrent callers, is cached per partner on
+//! success, and is never retried inside the handshake; it never tears down the session.
 //!
 //! A context source exists for a partner from a successful validation, or from
-//! [`SessionValidator::context_source`], which creates (and caches) one without validation whenever the
-//! gate is off or validation does not succeed — "not connected" included. While a source exists, its
-//! partner's `/Context/Message/{partnerId}` route is registered ([`super::context_message`]); it is
-//! removed with the source when the partner connects anew or disconnects.
+//! [`SessionValidator::context_source`], which creates (and caches) one without validation whenever
+//! validation does not succeed — "not connected" included. While a source exists, its partner's
+//! `/Context/Message/{partnerId}` route is registered ([`super::context_message`]); it is removed with
+//! the source when the partner connects anew or disconnects.
 //!
-//! A source without capabilities is validated again — its capability refresh — at most once while it
-//! exists: callers share the refresh and get its result back without a new request, except after a
-//! refresh that ended with the partner not connected or its sync disabled
-//! ([`refresh_is_retried`]), which the next caller sends again.
+//! Each validation — the first one of a partner without a source, and the capability refresh of a source
+//! without capabilities — is kept with its outcome until the partner connects anew or disconnects:
+//! callers share it and get its outcome back without a new request, except after a recoverable failure
+//! ([`is_recoverable`]), which the next caller sends again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use prost::Message;
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -41,26 +41,44 @@ use phonelink_proto::platform_sdk::v1::{
     ProtoPlatformCapabilities, ProtoPlatformSessionValidationRequest, ProtoPlatformSessionValidationResponse,
 };
 
-/// `nano_transport_preference_version` must be at least this when `EnableNanoTransportPreference` is on.
+/// The capabilities every request lists, in this order.
+pub const LOCAL_CAPABILITIES: [ProtoPlatformCapabilities; 3] = [
+    ProtoPlatformCapabilities::SessionValidation,
+    ProtoPlatformCapabilities::PersistentMessageChannel,
+    ProtoPlatformCapabilities::NanoTransportPreference,
+];
+
+/// `nano_transport_preference_version` must be at least this.
 pub const MIN_NANO_TRANSPORT_PREFERENCE_VERSION: i32 = 3;
+
+/// `PERSISTENT_MESSAGE_CHANNEL` is recorded only with a `persistent_messaging_channel_version` of at
+/// least this.
+pub const MIN_PERSISTENT_MESSAGING_CHANNEL_VERSION: i32 = 14;
 
 /// The partner capabilities a validation accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedCapabilities {
-    /// Always contains `SESSION_VALIDATION`; `NANO_TRANSPORT_PREFERENCE` while
-    /// `EnableNanoTransportPreference` is on. `PERSISTENT_MESSAGE_CHANNEL` is recorded only under
-    /// `EnableNanoOffloadPhase1`, which this build never sets.
+    /// `SESSION_VALIDATION`, then `SESSION_RECONNECT_WAKE` when the phone listed it,
+    /// `PERSISTENT_MESSAGE_CHANNEL` when it listed it with a version of at least
+    /// [`MIN_PERSISTENT_MESSAGING_CHANNEL_VERSION`], and `NANO_TRANSPORT_PREFERENCE`.
     pub capabilities: Vec<ProtoPlatformCapabilities>,
-    /// The accepted `nano_transport_preference_version` (read only while `EnableNanoTransportPreference`).
-    pub nano_transport_preference_version: Option<i32>,
+    /// The accepted `nano_transport_preference_version` (at least
+    /// [`MIN_NANO_TRANSPORT_PREFERENCE_VERSION`]).
+    pub nano_transport_preference_version: i32,
+}
+
+impl AcceptedCapabilities {
+    pub fn has(&self, capability: ProtoPlatformCapabilities) -> bool {
+        self.capabilities.contains(&capability)
+    }
 }
 
 /// A partner's context source: what MSAEP needs to publish to and accept publications from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextSource {
     pub partner: DcgClient,
-    /// `None` when the source was created without validation (gate off, or validation did not
-    /// succeed — the partner not connected included).
+    /// `None` when the source was created without validation (validation did not succeed — the
+    /// partner not connected included).
     pub capabilities: Option<AcceptedCapabilities>,
 }
 
@@ -68,13 +86,14 @@ pub struct ContextSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationOutcome {
     Validated(AcceptedCapabilities),
-    /// "Validation not supported": gate off, `NoResponse` / `RemoteVersionTooLow` /
-    /// `RemoteNotSubscribedToRoute`, an empty or unparsable payload, or a response without a required
-    /// capability.
+    /// "Validation not supported": `NoResponse` / `RemoteVersionTooLow` / `RemoteNotSubscribedToRoute`,
+    /// an empty or unparsable payload, or a response without `SESSION_VALIDATION`.
     NotSupported,
     /// The partner's connection is not connected; nothing was sent.
     NotConnected,
-    /// `EnableNanoTransportPreference` is on and the phone's version is below 3 (hard failure).
+    /// The response lacks `NANO_TRANSPORT_PREFERENCE` (hard failure).
+    NanoTransportPreferenceNotSupported,
+    /// The phone's `nano_transport_preference_version` is below 3 (hard failure).
     NanoTransportPreferenceVersionTooLow,
     /// The other request statuses, same-named (`RemoteAllSyncDisabled`, `RemoteMeteredSyncDisabled`,
     /// `Canceled`, `ResponseTimedOut`, …), and a failed send with its cause
@@ -82,21 +101,11 @@ pub enum ValidationOutcome {
     Failed(PlatformRequestStatus),
 }
 
-/// The local capability set: `SESSION_VALIDATION` always, `NANO_TRANSPORT_PREFERENCE` iff
-/// `EnableNanoTransportPreference` (baseline `[SESSION_VALIDATION]`).
-pub fn local_capabilities(config: &EngineConfig) -> Vec<ProtoPlatformCapabilities> {
-    let mut capabilities = vec![ProtoPlatformCapabilities::SessionValidation];
-    if config.platform.enable_nano_transport_preference {
-        capabilities.push(ProtoPlatformCapabilities::NanoTransportPreference);
-    }
-    capabilities
-}
-
 /// The request message: Platform, `_route: /SessionValidation`, `ms-content-type:
-/// application/x-binary`, body `ProtoPlatformSessionValidationRequest`.
-pub fn request_message(config: &EngineConfig) -> TransportMessage {
+/// application/x-binary`, body `ProtoPlatformSessionValidationRequest` listing [`LOCAL_CAPABILITIES`].
+pub fn request_message() -> TransportMessage {
     let body = ProtoPlatformSessionValidationRequest {
-        platform_capabilities: local_capabilities(config).into_iter().map(|c| c as i32).collect(),
+        platform_capabilities: LOCAL_CAPABILITIES.into_iter().map(|c| c as i32).collect(),
     }
     .encode_to_vec();
 
@@ -108,8 +117,8 @@ pub fn request_message(config: &EngineConfig) -> TransportMessage {
     TransportMessage::new(MessageType::Platform, headers, body)
 }
 
-/// The acceptance rules of the response table.
-pub fn accept_response(config: &EngineConfig, payload: &[u8]) -> ValidationOutcome {
+/// The acceptance rules of the response table, checked in order: the first that fails decides.
+pub fn accept_response(payload: &[u8]) -> ValidationOutcome {
     if payload.is_empty() {
         return ValidationOutcome::NotSupported;
     }
@@ -122,30 +131,35 @@ pub fn accept_response(config: &EngineConfig, payload: &[u8]) -> ValidationOutco
         return ValidationOutcome::NotSupported;
     }
 
-    let mut accepted = AcceptedCapabilities {
-        capabilities: vec![ProtoPlatformCapabilities::SessionValidation],
-        nano_transport_preference_version: None,
-    };
-
-    if config.platform.enable_nano_transport_preference {
-        if !has(ProtoPlatformCapabilities::NanoTransportPreference) {
-            return ValidationOutcome::NotSupported;
-        }
-        if response.nano_transport_preference_version < MIN_NANO_TRANSPORT_PREFERENCE_VERSION {
-            return ValidationOutcome::NanoTransportPreferenceVersionTooLow;
-        }
-
-        accepted.capabilities.push(ProtoPlatformCapabilities::NanoTransportPreference);
-        accepted.nano_transport_preference_version = Some(response.nano_transport_preference_version);
+    let mut capabilities = vec![ProtoPlatformCapabilities::SessionValidation];
+    if has(ProtoPlatformCapabilities::SessionReconnectWake) {
+        capabilities.push(ProtoPlatformCapabilities::SessionReconnectWake);
     }
-    ValidationOutcome::Validated(accepted)
+    if has(ProtoPlatformCapabilities::PersistentMessageChannel)
+        && response.persistent_messaging_channel_version >= MIN_PERSISTENT_MESSAGING_CHANNEL_VERSION
+    {
+        capabilities.push(ProtoPlatformCapabilities::PersistentMessageChannel);
+    }
+
+    if !has(ProtoPlatformCapabilities::NanoTransportPreference) {
+        return ValidationOutcome::NanoTransportPreferenceNotSupported;
+    }
+    if response.nano_transport_preference_version < MIN_NANO_TRANSPORT_PREFERENCE_VERSION {
+        return ValidationOutcome::NanoTransportPreferenceVersionTooLow;
+    }
+
+    capabilities.push(ProtoPlatformCapabilities::NanoTransportPreference);
+    ValidationOutcome::Validated(AcceptedCapabilities {
+        capabilities,
+        nano_transport_preference_version: response.nano_transport_preference_version,
+    })
 }
 
 /// The failure mapping of a `/SessionValidation` response.
-pub fn map_response(config: &EngineConfig, response: PlatformResponse) -> ValidationOutcome {
+pub fn map_response(response: PlatformResponse) -> ValidationOutcome {
     match response.status {
         PlatformRequestStatus::Success => match response.message {
-            Some(message) => accept_response(config, &message.payload),
+            Some(message) => accept_response(&message.payload),
             None => ValidationOutcome::NotSupported,
         },
         PlatformRequestStatus::NoResponse
@@ -158,42 +172,36 @@ pub fn map_response(config: &EngineConfig, response: PlatformResponse) -> Valida
 /// A validation callers share: one request, every caller gets its outcome.
 type SharedValidation = Shared<BoxFuture<'static, ValidationOutcome>>;
 
-/// Which validation a request is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Validation {
-    /// The partner has no context source; a success creates one.
-    Initial,
-    /// The partner's context source has no capabilities; a success records them on it.
-    CapabilityRefresh,
-}
-
 #[derive(Default)]
 struct PartnerValidation {
     /// Bumped on every connect and disconnect: a validation started before it does not cache.
     generation: u64,
     /// The partner's context source, validated or not.
     cached: Option<ContextSource>,
-    /// The initial validation while it runs.
-    inflight: Option<SharedValidation>,
+    /// The validation of the partner while it has no source, kept with its outcome (unless
+    /// [`is_recoverable`]).
+    initial: Option<SharedValidation>,
     /// The capability refresh of `cached`, kept with its outcome until the source goes (unless
-    /// [`refresh_is_retried`]).
+    /// [`is_recoverable`]).
     refresh: Option<SharedValidation>,
     /// The `/Context/Message/{partnerId}` route registered for `cached`.
     route: Option<String>,
 }
 
-/// Whether a capability refresh that ended with `outcome` is dropped rather than kept.
+/// Whether a validation that ended with `outcome` is dropped rather than kept.
 ///
-/// A dropped refresh is sent again by the next caller: the partner was not connected (the gate's
-/// `NotConnected`, or a send that failed `PartnerNotConnected`) or the phone rejected it
-/// `AllSyncDisabled` or `MeteredSyncDisabled`. Any other outcome is kept.
-pub fn refresh_is_retried(outcome: &ValidationOutcome) -> bool {
+/// A dropped validation is sent again by the next caller: the partner was not connected
+/// (`NotConnected`, or a send that failed `PartnerNotConnected`), the phone rejected it
+/// `AllSyncDisabled` or `MeteredSyncDisabled`, or it was cancelled (which includes a validation task
+/// that failed). Any other outcome is kept.
+pub fn is_recoverable(outcome: &ValidationOutcome) -> bool {
     matches!(
         outcome,
         ValidationOutcome::NotConnected
             | ValidationOutcome::Failed(
                 PlatformRequestStatus::RemoteAllSyncDisabled
                     | PlatformRequestStatus::RemoteMeteredSyncDisabled
+                    | PlatformRequestStatus::Canceled
                     | PlatformRequestStatus::RequestSendFailed(DcgSendStatus::PartnerNotConnected)
             )
     )
@@ -207,6 +215,8 @@ pub struct SessionValidator {
     sessions: Arc<PartnerSessions>,
     state: Mutex<HashMap<DcgClient, PartnerValidation>>,
     hub: Arc<ContextHub>,
+    /// The session events, each once the validator has acted on it.
+    followed: broadcast::Sender<SessionEvent>,
 }
 
 impl SessionValidator {
@@ -226,7 +236,15 @@ impl SessionValidator {
             sessions,
             state: Mutex::default(),
             hub,
+            followed: broadcast::channel(64).0,
         })
+    }
+
+    /// The session events, each sent once the validator has acted on it: after a `Connected`, the
+    /// partner's validation of that connection has started, so a caller of [`Self::validate`] shares
+    /// it. A receiver that lags misses events, as on the sessions' own stream.
+    pub fn followed_events(&self) -> broadcast::Receiver<SessionEvent> {
+        self.followed.subscribe()
     }
 
     /// The partner's context handle: its context source (created as [`Self::context_source`] does)
@@ -241,14 +259,11 @@ impl SessionValidator {
         self.hub.handle(partner)
     }
 
-    /// Validates `partner`: gate off ⇒ `NotSupported` without sending; not connected ⇒ `NotConnected`;
-    /// cached with capabilities ⇒ the cached result; cached without ⇒ the source's capability refresh,
-    /// sent once and its outcome kept (unless [`refresh_is_retried`]); no source ⇒ the validation in
-    /// flight, else one new request.
+    /// Validates `partner`: not connected ⇒ `NotConnected`; cached with capabilities ⇒ the cached
+    /// result; cached without ⇒ the source's capability refresh; no source ⇒ the partner's validation.
+    /// Either validation is sent once and its outcome kept, unless [`is_recoverable`]: a kept one
+    /// (in flight or done) is shared, a recoverable one is sent again.
     pub async fn validate(&self, partner: &DcgClient) -> ValidationOutcome {
-        if !self.config.platform.session_validation_enabled {
-            return ValidationOutcome::NotSupported;
-        }
         if !self.sessions.is_connected(partner) {
             return ValidationOutcome::NotConnected;
         }
@@ -256,21 +271,21 @@ impl SessionValidator {
         let shared = {
             let mut state = self.state.lock_or_panic();
             let entry = state.entry(partner.clone()).or_default();
-            let (slot, kind) = match &entry.cached {
+            let slot = match &entry.cached {
                 Some(ContextSource { capabilities: Some(accepted), .. }) => {
                     return ValidationOutcome::Validated(accepted.clone());
                 }
-                Some(_) => (&mut entry.refresh, Validation::CapabilityRefresh),
-                None => (&mut entry.inflight, Validation::Initial),
+                Some(_) => &mut entry.refresh,
+                None => &mut entry.initial,
             };
 
             match slot {
-                Some(shared) => shared.clone(),
-                None => {
+                Some(shared) if !shared.peek().is_some_and(is_recoverable) => shared.clone(),
+                _ => {
                     let Some(me) = self.me.upgrade() else {
                         return ValidationOutcome::NotSupported;
                     };
-                    let shared = spawn_validation(me, partner.clone(), entry.generation, kind);
+                    let shared = spawn_validation(me, partner.clone(), entry.generation);
                     *slot = Some(shared.clone());
                     shared
                 }
@@ -280,20 +295,18 @@ impl SessionValidator {
         shared.await
     }
 
-    /// The partner's context source: with the gate on, the result of [`SessionValidator::validate`]
-    /// when it succeeds (a cached validated source, or a cached source without capabilities validated
-    /// again); otherwise — the gate off, or a validation that did not succeed for any reason, "not
-    /// connected" included — the cached source, else one created without validation and cached, which
-    /// registers the partner's `/Context/Message/{partnerId}`.
+    /// The partner's context source: the result of [`SessionValidator::validate`] when it succeeds (a
+    /// cached validated source, or a cached source without capabilities validated again); otherwise —
+    /// a validation that did not succeed for any reason, "not connected" included — the cached source,
+    /// else one created without validation and cached, which registers the partner's
+    /// `/Context/Message/{partnerId}`.
     pub async fn context_source(&self, partner: &DcgClient) -> ContextSource {
-        if self.config.platform.session_validation_enabled {
-            match self.validate(partner).await {
-                ValidationOutcome::Validated(accepted) => {
-                    return ContextSource { partner: partner.clone(), capabilities: Some(accepted) };
-                }
-                other => {
-                    debug!(partner = %partner, outcome = ?other, "validation did not succeed; context source without validation")
-                }
+        match self.validate(partner).await {
+            ValidationOutcome::Validated(accepted) => {
+                return ContextSource { partner: partner.clone(), capabilities: Some(accepted) };
+            }
+            other => {
+                debug!(partner = %partner, outcome = ?other, "validation did not succeed; context source without validation")
             }
         }
 
@@ -338,13 +351,10 @@ impl SessionValidator {
     }
 
     /// Trigger point "once per partner connect": forget what an earlier connection validated and
-    /// validate anew (unless the gate is off).
+    /// validate anew.
     pub fn on_partner_connected(&self, partner: &DcgClient) {
         self.forget(partner);
 
-        if !self.config.platform.session_validation_enabled {
-            return;
-        }
         let Some(me) = self.me.upgrade() else {
             return;
         };
@@ -365,7 +375,7 @@ impl SessionValidator {
         let entry = state.entry(partner.clone()).or_default();
         entry.generation += 1;
         entry.cached = None;
-        entry.inflight = None;
+        entry.initial = None;
         entry.refresh = None;
 
         if let Some(route) = entry.route.take() {
@@ -374,10 +384,10 @@ impl SessionValidator {
         self.hub.dropped(partner);
     }
 
-    async fn run(self: Arc<Self>, partner: DcgClient, generation: u64, kind: Validation) -> ValidationOutcome {
+    async fn run(self: Arc<Self>, partner: DcgClient, generation: u64) -> ValidationOutcome {
         let request = PlatformRequest {
             target: partner.clone(),
-            message: request_message(&self.config),
+            message: request_message(),
             priority: priority::SESSION_CONTROL,
             options: SendOptions::NONE,
             timeout: self.config.platform.request_timeout,
@@ -385,22 +395,19 @@ impl SessionValidator {
             cancel: CancellationToken::new(),
         };
 
-        let outcome = map_response(&self.config, self.router.request(request).await);
+        let outcome = map_response(self.router.request(request).await);
 
         {
             let mut state = self.state.lock_or_panic();
             let entry = state.entry(partner.clone()).or_default();
             if entry.generation == generation {
-                match kind {
-                    Validation::Initial => entry.inflight = None,
-                    Validation::CapabilityRefresh if refresh_is_retried(&outcome) => entry.refresh = None,
-                    Validation::CapabilityRefresh => {}
-                }
-
                 if let ValidationOutcome::Validated(accepted) = &outcome {
                     entry.cached =
                         Some(ContextSource { partner: partner.clone(), capabilities: Some(accepted.clone()) });
                     self.register_route_locked(&partner, entry);
+                    if accepted.has(ProtoPlatformCapabilities::NanoTransportPreference) {
+                        self.hub.record_nano_transport_preference(&partner);
+                    }
                 }
             }
         }
@@ -427,8 +434,13 @@ impl SessionValidator {
                 };
 
                 match event {
-                    Ok(SessionEvent::Connected(partner)) => validator.on_partner_connected(&partner),
-                    Ok(SessionEvent::Disconnected { partner, .. }) => validator.on_partner_disconnected(&partner),
+                    Ok(event) => {
+                        match &event {
+                            SessionEvent::Connected(partner) => validator.on_partner_connected(partner),
+                            SessionEvent::Disconnected { partner, .. } => validator.on_partner_disconnected(partner),
+                        }
+                        let _ = validator.followed.send(event);
+                    }
                     Err(RecvError::Lagged(missed)) => {
                         warn!(missed, "session events lagged; every cached context source is forgotten");
                         let partners: Vec<DcgClient> = validator.state.lock_or_panic().keys().cloned().collect();
@@ -444,17 +456,12 @@ impl SessionValidator {
 }
 
 /// Starts one `/SessionValidation` of `partner` as a task callers can share.
-fn spawn_validation(
-    validator: Arc<SessionValidator>,
-    partner: DcgClient,
-    generation: u64,
-    kind: Validation,
-) -> SharedValidation {
-    let task = tokio::spawn(async move { validator.run(partner, generation, kind).await });
+fn spawn_validation(validator: Arc<SessionValidator>, partner: DcgClient, generation: u64) -> SharedValidation {
+    let task = tokio::spawn(async move { validator.run(partner, generation).await });
     let joined: BoxFuture<'static, ValidationOutcome> = async move {
         task.await.unwrap_or_else(|e| {
             error!(error = %e, "/SessionValidation task failed");
-            ValidationOutcome::NotSupported
+            ValidationOutcome::Failed(PlatformRequestStatus::Canceled)
         })
     }
     .boxed();

@@ -181,6 +181,8 @@ public enum MirrorOverlay: Equatable, Sendable {
             button = dismissible ? MirrorOverlayButton("Dismiss", .dismiss) : MirrorOverlayButton("Close", .close)
         case .retry:
             button = MirrorOverlayButton("Try Again", .retry)
+        case .connect where kind == .streamingPaused:
+            button = MirrorOverlayButton("Resume", .retry)
         case .connect:
             button = MirrorOverlayButton("Connect", .retry)
         case .allowAndRetry:
@@ -210,6 +212,8 @@ public enum MirrorText {
             (String(localized: "Apps Are Turned Off"), String(localized: "Phone Link isn't allowed to open apps from \(phoneName) on this Mac."))
         case .disconnected:
             (String(localized: "Disconnected"), String(localized: "The connection to \(phoneName) ended."))
+        case .streamingPaused:
+            (String(localized: "Streaming Paused"), String(localized: "Streaming pauses when this Mac is inactive to help protect your mobile device."))
         case .timedOut:
             (String(localized: "Your Phone Didn't Respond"), String(localized: "\(phoneName) didn't answer in time. Keep it nearby and unlocked, then connect again."))
         case .cannotConnectDirectly:

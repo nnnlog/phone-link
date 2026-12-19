@@ -8,13 +8,11 @@
 //! | Module | Implements |
 //! |---|---|
 //! | [`wire`] | the `MEDIA` and `PERMISSIONS` requests, their replies, the tag-6 and tag-3 publications |
-//! | [`store`] | the per-phone state (capability, setting, permission, last pop-up, capability answer) |
+//! | [`store`] | the per-phone state (capability, setting, permission, last pop-up) |
 //! | `notify` | the notification: rate limit, window, thumbnail, silent pop-up, expiry, activation |
-//! | this module | the option, the subscriptions, the capability request and its triggers, tag 3, the settings and the permission request, the gate of the photos feature's own new-photo notification |
+//! | this module | the option, the subscriptions, the capability request and its triggers, tag 3, the settings and the permission request |
 //!
-//! The photos feature posts its own new-photo notification from the gallery sync. Phone Link on
-//! Windows runs both independently, so one photo can show two; here the photos notification is
-//! posted only for a phone this feature does not cover ([`RemoteSnipping::covers`]).
+//! It is the only new-photo notification: the photos feature posts none.
 
 #![cfg_attr(feature = "test-support", warn(unreachable_pub))]
 
@@ -35,7 +33,6 @@ use tracing::{debug, error, info, warn};
 
 use phonelink_core::seams::SessionEvent;
 use phonelink_core::types::{DcgClient, TraceContext};
-use phonelink_features::NewPhotoGate;
 use phonelink_features::shared::db::{PhoneStores, StoreError};
 use phonelink_features::{FeatureEnv, FeatureError, PhoneSwitchChanged};
 use phonelink_proto::platform_sdk::v1::{ProtoDeviceResourceRequestType, ProtoDeviceResourceType};
@@ -46,7 +43,7 @@ use phonelink_transport::platform::{
     Subscription,
 };
 
-pub use store::{CapabilityAnswer, FEATURE, PhoneData};
+pub use store::{FEATURE, PhoneData};
 pub use wire::PermissionOutcome;
 
 use phonelink_core::sync::MutexExt;
@@ -73,8 +70,6 @@ pub struct PhoneSettings {
     pub needs_permission: bool,
     /// The permission request runs ("Finishing up").
     pub requesting_permission: bool,
-    /// This feature covers the phone's new-photo notifications, so the photos feature posts none.
-    pub covers_new_photo_notifications: bool,
 }
 
 /// An operation could not run.
@@ -125,8 +120,6 @@ struct Shown {
 struct State {
     /// The last notification attempt (wall clock), over every phone.
     last_attempt: Option<SystemTime>,
-    /// Phones whose new-photo publication was handled since the feature started.
-    published: HashSet<DcgClient>,
     /// By notification id.
     shown: HashMap<String, Shown>,
     next_generation: u64,
@@ -222,19 +215,6 @@ impl RemoteSnipping {
         self.inner.events.subscribe()
     }
 
-    /// The gate the photos feature's new-photo notification consults.
-    pub fn gate(&self) -> Arc<dyn NewPhotoGate> {
-        Arc::new(Gate(Arc::downgrade(&self.inner)))
-    }
-
-    /// Whether this feature covers `phone`'s new-photo notifications (the photos feature then posts
-    /// none): unless the option is off, the phone is disabled, or the phone answered the capability
-    /// request without new-media notifications and has published no new photo since the feature
-    /// started. A phone that never answered is covered.
-    pub fn covers(&self, phone: &DcgClient) -> bool {
-        self.inner.covers(phone)
-    }
-
     /// `phone`'s settings.
     pub fn settings(&self, phone: &DcgClient) -> Result<PhoneSettings, RemoteSnippingError> {
         let data = self.inner.data(phone)?;
@@ -244,7 +224,6 @@ impl RemoteSnipping {
             enabled: data.enabled,
             needs_permission: !data.has_permissions,
             requesting_permission: requesting,
-            covers_new_photo_notifications: self.inner.covers(phone),
         })
     }
 
@@ -312,32 +291,6 @@ impl Inner {
 
     fn phone_enabled(&self, phone: &DcgClient) -> Result<bool, StoreError> {
         self.env.switches.is_enabled(phone)
-    }
-
-    fn covers(&self, phone: &DcgClient) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-
-        match self.phone_enabled(phone) {
-            Ok(true) => {}
-            Ok(false) => return false,
-            Err(e) => {
-                warn!(%phone, error = %e, "phone switch unreadable; new-photo notifications counted as covered");
-                return true;
-            }
-        }
-
-        match self.data(phone) {
-            Ok(PhoneData { capability_answer: Some(CapabilityAnswer::NotCapable), .. }) => {
-                self.state.lock_or_panic().published.contains(&key(phone))
-            }
-            Ok(_) => true,
-            Err(e) => {
-                warn!(%phone, error = %e, "remote-snipping store unreadable; new-photo notifications counted as covered");
-                true
-            }
-        }
     }
 
     // --------------------------------------------------------------------------------------------
@@ -471,10 +424,7 @@ impl Inner {
         match outcome {
             DrmSendOutcome::Success { payload } => self.capability_reply(phone, &payload),
             DrmSendOutcome::UnsupportedResourceType => {
-                info!(%phone, "the phone has no MEDIA handler; it does not notify new photos");
-                self.update_logged(phone, "the capability answer", |d| {
-                    d.capability_answer = Some(CapabilityAnswer::NotCapable);
-                });
+                info!(%phone, "the phone has no MEDIA handler; state kept")
             }
             other => {
                 warn!(%phone, outcome = ?other, error = other.cause(), "capability request failed; state kept, no retry")
@@ -491,8 +441,6 @@ impl Inner {
                 self.update_logged(phone, "the capability reply", |d| {
                     d.capable = capable;
                     d.has_permissions = reply.has_permissions;
-                    d.capability_answer =
-                        Some(if capable { CapabilityAnswer::Capable } else { CapabilityAnswer::NotCapable });
                 });
             }
             Err(e) => warn!(%phone, error = %e, "capability reply does not parse; state kept"),
@@ -569,7 +517,6 @@ impl Inner {
         let ids: Vec<String> = {
             let mut state = self.state.lock_or_panic();
             let k = key(phone);
-            state.published.remove(&k);
             state.requesting.remove(&k);
             let ids: Vec<String> =
                 state.shown.iter().filter(|(_, s)| key(&s.phone) == k).map(|(id, _)| id.clone()).collect();
@@ -607,7 +554,6 @@ impl Inner {
             return;
         };
 
-        self.state.lock_or_panic().published.insert(key(phone));
         let weak = self.weak.clone();
         self.runtime.spawn(async move {
             if let Some(inner) = weak.upgrade() {
@@ -739,13 +685,5 @@ impl PublicationObserver for PermissionObserver {
         if let Some(inner) = self.0.upgrade() {
             inner.on_permissions(publication);
         }
-    }
-}
-
-struct Gate(Weak<Inner>);
-
-impl NewPhotoGate for Gate {
-    fn covered(&self, phone: &DcgClient) -> bool {
-        self.0.upgrade().is_some_and(|inner| inner.covers(phone))
     }
 }

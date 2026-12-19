@@ -137,8 +137,8 @@ impl CdehStatus {
 /// A `DeviceStatusResponseMessage` received as a pull reply or a push.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Received {
-    /// `OK`: the phone's status replaces the CDEH model.
-    Ok(CdehStatus),
+    /// `OK`, with the message's `info`: [`CdehStatus::read`] of it replaces the CDEH model.
+    Ok(Option<DeviceStatus>),
     /// Any other status (a message without content counts as `UNSPECIFIED`): ignored, status kept.
     NotOk(i32),
 }
@@ -147,7 +147,7 @@ pub enum Received {
 pub fn decode_received(bytes: &[u8]) -> Result<Received, prost::DecodeError> {
     let message = DeviceStatusResponseMessage::decode(bytes)?;
     Ok(if message.status == DeviceStatusResponseStatus::Ok as i32 {
-        Received::Ok(CdehStatus::read(message.info.as_ref()))
+        Received::Ok(message.info)
     } else {
         Received::NotOk(message.status)
     })

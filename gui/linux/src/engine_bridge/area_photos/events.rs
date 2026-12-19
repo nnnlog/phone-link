@@ -41,7 +41,6 @@ impl EngineBridge {
                     self.show_failure(Failure::new("Couldn't Delete the Photo", message));
                 }
             }
-            PhotosChange::OpenImage { id } => self.open_from_notification(id),
         }
     }
 

@@ -21,6 +21,21 @@ struct MirrorWindowSizingTests {
         #expect(wide == CGRect(x: 200, y: 137, width: 1200, height: 727), "1200 wide, 675 of video")
     }
 
+    /// After a screen change: a new window's frame, without the cascade, within the smallest window.
+    @Test func aScreenChangePlacesTheWindowAsANewOneWithinItsLimits() {
+        #expect(
+            MirrorWindowSizing.defaultPlacement(aspect: 0.45, visible: visible, nonClient: nonClient)
+                == MirrorWindowSizing.defaultFrame(aspect: 0.45, visible: visible, nonClient: nonClient)
+        )
+
+        // 75 % of 300 points (225) is narrower than the smallest portrait window: 270 wide, 540 of video.
+        let small = CGRect(x: 0, y: 0, width: 300, height: 800)
+        #expect(
+            MirrorWindowSizing.defaultPlacement(aspect: 0.5, visible: small, nonClient: nonClient)
+                == CGRect(x: 15, y: 104, width: 270, height: 592)
+        )
+    }
+
     @Test func aNewWindowStepsAwayFromAnotherAtItsPlace() {
         let frame = CGRect(x: 643, y: 125, width: 314, height: 750)
         #expect(MirrorWindowSizing.cascaded(frame, screens: [screen], peers: []) == frame)

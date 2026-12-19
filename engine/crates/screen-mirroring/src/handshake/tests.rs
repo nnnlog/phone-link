@@ -1,11 +1,14 @@
 use super::*;
+use phonelink_core::flags::testing::served;
 
 #[test]
 fn handshake_values() {
-    assert!(NanoHandshake::diagnostics_from(&NanoConfig::default()).is_none());
-
-    let config = NanoConfig { mirroring_diagnostics_servers: "a, b".into(), ..Default::default() };
-    assert_eq!(NanoHandshake::diagnostics_from(&config).as_deref(), Some("a,b"));
+    // Not served, one host, two hosts.
+    assert!(NanoHandshake::diagnostics_from(&Flags::default()).is_none());
+    let one = served([("RemotingNetworkDiagnosticsServers", json!("a"))]);
+    assert!(NanoHandshake::diagnostics_from(&one).is_none());
+    let two = served([("RemotingNetworkDiagnosticsServers", json!("a, b"))]);
+    assert_eq!(NanoHandshake::diagnostics_from(&two).as_deref(), Some("a,b"));
 
     let (a, b) = (next_sequence_number(), next_sequence_number());
     assert!(b > a && a > phonelink_core::time::UNIX_EPOCH_FILETIME);

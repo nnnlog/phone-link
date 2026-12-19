@@ -19,7 +19,8 @@ use super::wire::{MediaItem, Metadata};
 pub const FEATURE: &str = "photos";
 
 /// Schema migrations, applied in order.
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE media (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -49,7 +50,9 @@ CREATE TABLE photos_state (
     full_access_reminder_dismissed INTEGER NOT NULL DEFAULT 0
 );
 INSERT INTO photos_state (id) VALUES (1);
-"#];
+"#,
+    "ALTER TABLE photos_state DROP COLUMN new_photo_notifications;",
+];
 
 /// The display order: `taken DESC, last-modified DESC` (and the id, so ties are stable).
 const DISPLAY_ORDER: &str = "ORDER BY taken_time DESC, last_updated_time DESC, id DESC";
@@ -95,7 +98,6 @@ pub struct PhotosState {
     pub capabilities: u32,
     pub consent: bool,
     pub deletion_allowed: bool,
-    pub new_photo_notifications: bool,
     pub full_access_reminder_dismissed: bool,
 }
 
@@ -111,7 +113,6 @@ impl PhotosState {
 pub enum Setting {
     Consent,
     DeletionAllowed,
-    NewPhotoNotifications,
     FullAccessReminderDismissed,
 }
 
@@ -120,7 +121,6 @@ impl Setting {
         match self {
             Setting::Consent => "consent",
             Setting::DeletionAllowed => "deletion_allowed",
-            Setting::NewPhotoNotifications => "new_photo_notifications",
             Setting::FullAccessReminderDismissed => "full_access_reminder_dismissed",
         }
     }
@@ -219,7 +219,7 @@ pub fn state(db: &FeatureDb) -> Result<PhotosState, StoreError> {
 fn read_state(c: &rusqlite::Connection) -> rusqlite::Result<PhotosState> {
     c.query_row(
         "SELECT current_sequence, expected_sequence, last_sync_time, photos_capabilities, consent, deletion_allowed, \
-         new_photo_notifications, full_access_reminder_dismissed FROM photos_state WHERE id = 1",
+         full_access_reminder_dismissed FROM photos_state WHERE id = 1",
         [],
         |r| {
             Ok(PhotosState {
@@ -229,8 +229,7 @@ fn read_state(c: &rusqlite::Connection) -> rusqlite::Result<PhotosState> {
                 capabilities: r.get::<_, i64>(3)? as u32,
                 consent: r.get(4)?,
                 deletion_allowed: r.get(5)?,
-                new_photo_notifications: r.get(6)?,
-                full_access_reminder_dismissed: r.get(7)?,
+                full_access_reminder_dismissed: r.get(6)?,
             })
         },
     )

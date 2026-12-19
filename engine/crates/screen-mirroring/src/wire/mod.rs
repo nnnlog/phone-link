@@ -10,7 +10,8 @@ mod to_phone;
 #[cfg(feature = "test-support")]
 pub use from_phone::NotificationResult;
 pub use from_phone::{
-    Body, ClipData, DisconnectingReason, LockedState, ParseError, parse_clip_data, parse_disconnecting,
+    AppVideoSize, Body, ClipData, DefaultVirtualDisplaySize, DisconnectingReason, LockedState, ParseError,
+    parse_clip_data, parse_default_app_video_size, parse_default_virtual_display_size, parse_disconnecting,
     parse_drag_cancel, parse_drag_complete, parse_drag_request_item, parse_drag_start_phone, parse_locked_state,
     parse_notification_result, parse_stop_workflow,
 };
@@ -80,6 +81,8 @@ pub mod scope {
     pub const LAUNCH_NOTIFICATION_RESULT: &str = "/mirror/phone/launchNotificationResult";
     pub const LAUNCH_CUSTOM_INTENT: &str = "/mirror/phone/launchCustomIntent";
     pub const ACCESSIBILITY_SETTINGS: &str = "/mirror/phone/accessibilitySettings";
+    pub const DEFAULT_VIRTUAL_DISPLAY_SIZE: &str = "/mirror/phone/defaultVirtualDisplaySize";
+    pub const DEFAULT_APP_VIDEO_SIZE: &str = "/mirror/phone/defaultAppVideoSize";
 
     pub const APP_READY: &str = "/mirror/phone/appReady";
     pub const DEVICE_RESOLUTION_CHANGED: &str = "/mirror/phone/deviceResolutionChanged";
@@ -137,6 +140,8 @@ pub const ORCHESTRATOR_INBOUND: &[&str] = &[
     scope::APP_RESUMABLE_RESULT,
     scope::LAUNCH_NOTIFICATION_RESULT,
     scope::ACCESSIBILITY_SETTINGS,
+    scope::DEFAULT_VIRTUAL_DISPLAY_SIZE,
+    scope::DEFAULT_APP_VIDEO_SIZE,
 ];
 
 /// The early-launch channel's inbound scopes.
@@ -198,6 +203,16 @@ pub mod screen_layout {
     pub const DEFAULT: i32 = 0;
     pub const COMPACT: i32 = 1;
     pub const EXPANDED: i32 = 2;
+}
+
+/// The remote flags the feature reads.
+pub mod flag {
+    use phonelink_core::flags::BoolFlag;
+
+    /// `config.maxMainDisplayFps` is 60.
+    pub const MAX_FPS_60: BoolFlag = BoolFlag::on_read("AppProxyUseD3D12", false);
+    /// A phone app's secure content replaces its window; otherwise it is logged only.
+    pub const SECURE_CONTENT: BoolFlag = BoolFlag::on_read("SecureContent", false);
 }
 
 #[cfg(test)]

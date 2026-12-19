@@ -9,6 +9,8 @@ use phonelink_engine::app::ConnectKind;
 use phonelink_engine::app::consts::permission;
 use phonelink_engine::codec::valueset::{self, Value, ValueSet};
 use phonelink_engine::features::photos::PhotosEvent;
+use phonelink_engine::flags::testing::serve;
+use serde_json::json;
 use support::*;
 
 /// `{"yppCapabilities":32}` plus `extra` keys.
@@ -58,8 +60,13 @@ async fn without_the_capability_no_sequence_and_no_expected() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_configured_count_is_sent() {
-    let world = world_with(PhotosConfig { auto_hydrated_thumbnails_count: 7, ..Default::default() }, None);
+async fn the_served_count_is_sent_and_kept_until_the_app_restarts() {
+    let world = world_serving(vec![("AutoHydratedThumbnailsCount", json!(7))]);
+    let vs = connect(&world, ValueSet::new().with("result", 0i32)).await;
+    assert_eq!(vs.object("configuration").unwrap().get("AutoHydratedThumbnailsCount"), Some(&Value::Int32(7)));
+
+    // A new configuration does not change it within the process.
+    serve(world.h.app.flags(), [("AutoHydratedThumbnailsCount", json!(3))]);
     let vs = connect(&world, ValueSet::new().with("result", 0i32)).await;
     assert_eq!(vs.object("configuration").unwrap().get("AutoHydratedThumbnailsCount"), Some(&Value::Int32(7)));
 }

@@ -30,9 +30,6 @@ pub struct RemoteSnippingSettings {
     pub needs_permission: bool,
     /// The permission request runs: the link reads "Finishing up".
     pub requesting_permission: bool,
-    /// These notifications stand in for the photos feature's own: its "Notify me about new photos"
-    /// does nothing for this phone.
-    pub covers_photos_notifications: bool,
 }
 
 impl From<PhoneSettings> for RemoteSnippingSettings {
@@ -42,7 +39,6 @@ impl From<PhoneSettings> for RemoteSnippingSettings {
             enabled: s.enabled,
             needs_permission: s.needs_permission,
             requesting_permission: s.requesting_permission,
-            covers_photos_notifications: s.covers_new_photo_notifications,
         }
     }
 }

@@ -7,6 +7,7 @@ fn codes_and_takeovers() {
     assert_eq!(error_kind(33), (ErrorKind::Overheated, ErrorAction::Close));
     assert_eq!(error_kind(38), (ErrorKind::PowerSaving, ErrorAction::Relaunch), "launch again");
     assert_eq!(error_kind(96).0, ErrorKind::MeteredConnection);
+    assert_eq!(error_kind(89), (ErrorKind::StreamingPaused, ErrorAction::Connect), "resume = connect");
     assert_eq!(error_kind(37).0, ErrorKind::Generic);
     assert_eq!(error_kind(1104).0, ErrorKind::Generic);
 

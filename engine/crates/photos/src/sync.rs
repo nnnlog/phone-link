@@ -110,10 +110,11 @@ impl ContentProcessor for MediaInfoProcessor {
             ctx.app.update_phone_record(|r| r.set_permission(permission::PHOTOS_DELETE, granted));
         }
 
-        let n = if inner.config.media_optimized_thumbnails {
+        // A negative count asks for none.
+        let n = if inner.optimized_thumbnails() {
             0
         } else {
-            reconciled.outgoing.len().min(usize::try_from(inner.config.auto_hydrated_thumbnails_count).unwrap_or(0))
+            reconciled.outgoing.len().min(usize::try_from(inner.auto_hydrated_thumbnails()).unwrap_or(0))
         };
         let requested = &reconciled.outgoing[..n];
         self.pending = reconciled.outgoing.iter().copied().collect();
@@ -195,7 +196,6 @@ impl ContentProcessor for MediaInfoProcessor {
             inner.emit(PhotosEvent::GalleryChanged { phone: ctx.phone.clone() });
         }
 
-        inner.notify_new_photos(&ps, &batch.items);
         if completed {
             inner.sync_completed(&ps);
         }

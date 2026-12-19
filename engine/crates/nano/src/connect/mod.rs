@@ -20,10 +20,11 @@ use super::connection::{CloseReason, ConnectObject, ConnectOptions, ConnectionTy
 use super::contract::IceServers;
 use super::netif::HostAddress;
 use phonelink_core::config::NanoConfig;
+use phonelink_core::flags::Flags;
 use phonelink_core::types::{TraceContext, new_guid_lower};
 use phonelink_proto::platform_sdk::v1::context_source_message::Type;
 use phonelink_proto::platform_sdk::v1::{
-    ContextSourceMessage, CsConnectionInfo, CsInitializeMessage, CsInitializeStatus,
+    ContextSourceMessage, CsConnectionInfo, CsErrorInfo, CsInitializeMessage, CsInitializeStatus,
 };
 use phonelink_transport::platform::context_message::proto_trace;
 use phonelink_transport::platform::{ContextHandle, ContextRoute, ContextSendError};
@@ -51,8 +52,25 @@ pub mod device_transport {
     pub const ICE_TURN: i32 = 3;
 }
 
+/// `cs_initialize_message.transport_preference` flags.
+pub mod transport_preference {
+    pub const IP: i32 = 1;
+    pub const ICE_LOCAL: i32 = 2;
+    pub const ICE_STUN: i32 = 4;
+    pub const ICE_TURN: i32 = 8;
+
+    /// What the PC sends: the device-connection path's attempts to a phone whose validation recorded
+    /// `NANO_TRANSPORT_PREFERENCE`, else none.
+    pub fn for_partner(handle: &phonelink_transport::platform::ContextHandle) -> i32 {
+        if handle.partner_has_nano_transport_preference() { IP | ICE_LOCAL | ICE_STUN | ICE_TURN } else { 0 }
+    }
+}
+
 /// The phone's App contract version from which it takes ICE offers.
 const ICE_CONTRACT_VERSION: f64 = 3.99;
+
+/// `cs_error_info.context_source_error_type` of an open that failed after the phone acknowledged it.
+const CONNECTION_OPEN_ERROR: &str = "ConnectionOpenError";
 
 /// Why one attempt failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -214,12 +232,34 @@ fn log_no_relay(error: &RelayServersError, skipped: &'static str) {
     }
 }
 
+/// The remote flags of the screen-mirroring path's attempts.
+pub mod flag {
+    use phonelink_core::flags::{IntFlag, StringFlag};
+
+    /// `IceStun` takes its STUN server from a `CloudRelay` STUN-only fetch while this evaluates to
+    /// [`STUN_FROM_CLOUD_RELAY_ON`]; otherwise from [`STUN_SERVERS`].
+    pub const STUN_FROM_CLOUD_RELAY: IntFlag = IntFlag::on_read("AAOWC43", 0);
+    pub const STUN_FROM_CLOUD_RELAY_ON: i64 = 3400;
+    /// Comma-separated STUN servers; the first is `IceStun`'s.
+    pub const STUN_SERVERS: StringFlag = StringFlag::on_read("RemotingStunServer", "");
+    /// The race also runs `IceStunAndTurn` (with a `CloudRelay` STUN+TURN fetch) and ignores
+    /// [`ATTEMPTS`] while this evaluates to [`TURN_ON`].
+    pub const TURN: IntFlag = IntFlag::on_read("AAOWC63", 0);
+    pub const TURN_ON: i64 = 3600;
+    /// Which attempts run: bits `Ip 1`, `Ice 2`, `IceStun 4`; `0` or no known bit = all.
+    pub const ATTEMPTS: IntFlag = IntFlag::on_read("CE_AppsConnection", 0);
+    /// Comma-separated STUN hosts for the phone's NAT test; sent with the first attempt when there
+    /// are at least two.
+    pub const DIAGNOSTICS_SERVERS: StringFlag = StringFlag::on_read("RemotingNetworkDiagnosticsServers", "");
+}
+
 /// The screen-mirroring path's attempts: `Ip`, and with ICE support `Ice` and `IceStun` (when a STUN
-/// server is known), plus `IceStunAndTurn` when configured and a TURN server is available.
+/// server is known), plus `IceStunAndTurn` when its flag is on and a TURN server is available.
 ///
+/// The remote flags ([`flag`]) decide the STUN source and the filter.
 /// `IceStunAndTurn` passes the first `CloudRelay` TURN URL unchanged; the agent reaches its host over IPv4
 /// only ([`crate::contract::turn_address_usable`]).
-pub async fn mirroring_attempts(config: &NanoConfig, phone: PhoneRemoting, relay: &dyn RelaySource) -> Vec<Attempt> {
+pub async fn mirroring_attempts(flags: &Flags, phone: PhoneRemoting, relay: &dyn RelaySource) -> Vec<Attempt> {
     if !phone.ice_supported() {
         let mut ip = Attempt::new(mirroring_transport::IP, ConnectionType::IpSrtp, IceServers::default());
         ip.multiple_connections = false;
@@ -232,10 +272,10 @@ pub async fn mirroring_attempts(config: &NanoConfig, phone: PhoneRemoting, relay
         Attempt::new(mirroring_transport::ICE, ConnectionType::IceSrtp, IceServers::default()),
     ];
 
-    let stun = if config.mirroring_stun_from_cloud_relay {
+    let stun = if flags.int(&flag::STUN_FROM_CLOUD_RELAY) == flag::STUN_FROM_CLOUD_RELAY_ON {
         relay.relay_servers(true).await.map(|r| r.stun_urls.first().cloned())
     } else {
-        Ok(config.mirroring_stun_servers.split(',').next().map(|s| s.trim().to_string()))
+        Ok(flags.string(&flag::STUN_SERVERS).split(',').next().map(|s| s.trim().to_string()))
     }
     .map(|url| url.filter(|s| !s.is_empty()));
 
@@ -249,7 +289,7 @@ pub async fn mirroring_attempts(config: &NanoConfig, phone: PhoneRemoting, relay
         Err(e) => log_no_relay(&e, "IceStun"),
     }
 
-    if config.mirroring_turn {
+    if flags.int(&flag::TURN) == flag::TURN_ON {
         match relay.relay_servers(false).await {
             Ok(r) if !r.turn_urls.is_empty() => attempts.push(Attempt::new(
                 mirroring_transport::ICE_STUN_AND_TURN,
@@ -265,7 +305,7 @@ pub async fn mirroring_attempts(config: &NanoConfig, phone: PhoneRemoting, relay
             Err(e) => log_no_relay(&e, "IceStunAndTurn"),
         }
     } else {
-        let bits = config.mirroring_attempts & 0x7;
+        let bits = flags.int(&flag::ATTEMPTS) & 0x7;
         if bits != 0 {
             attempts.retain(|a| match a.transport {
                 mirroring_transport::IP => bits & 1 != 0,
@@ -289,6 +329,7 @@ pub async fn mirroring_attempts(config: &NanoConfig, phone: PhoneRemoting, relay
 /// The winner closes as lost when it misses packets for longer than the configured limit.
 pub async fn open_mirroring<T, F, Fut>(
     config: &NanoConfig,
+    flags: &Flags,
     phone: PhoneRemoting,
     relay: &dyn RelaySource,
     handshake: Arc<dyn Exchange>,
@@ -299,7 +340,7 @@ where
     F: Fn(NanoConnection) -> Fut,
     Fut: Future<Output = Result<T, AttemptError>>,
 {
-    let attempts = mirroring_attempts(config, phone, relay).await;
+    let attempts = mirroring_attempts(flags, phone, relay).await;
     let unrecovered = config.mirroring_unrecovered_close;
 
     race(attempts, handshake, hosts, config.attempt_timeout, |connection| {
@@ -332,23 +373,23 @@ pub enum InitializeError {
     PartnerChannelInitFailure(i32),
 }
 
-/// Signals initialization on the context and waits for the phone's acknowledgement.
+/// Signals initialization on the context under `trace` and waits for the phone's acknowledgement.
 pub async fn initialize_context(
     handle: &ContextHandle,
     transport_preference: i32,
     timeout: Duration,
+    trace: &TraceContext,
 ) -> Result<(), InitializeError> {
     let mut inbound = handle.subscribe();
-    let trace = TraceContext::new_root(Vec::new());
     let message = ContextSourceMessage {
         r#type: Some(Type::CsInitializeMessage(CsInitializeMessage {
             context_source_id: handle.context_source_id().to_string(),
-            trace_context: Some(proto_trace(&trace)),
+            trace_context: Some(proto_trace(trace)),
             transport_preference,
         })),
     };
 
-    handle.send(&message, ContextRoute::Initialize, trace).await?;
+    handle.send(&message, ContextRoute::Initialize, trace.clone()).await?;
 
     let dropped = handle.dropped();
     let wait = async {
@@ -372,6 +413,22 @@ pub async fn initialize_context(
     tokio::select! {
         r = tokio::time::timeout(timeout, wait) => r.unwrap_or(Err(InitializeError::Timeout)),
         _ = dropped.cancelled() => Err(InitializeError::ContextDropped),
+    }
+}
+
+/// Tells the phone that the open it acknowledged under `trace` failed: `cs_error_info`
+/// `ConnectionOpenError` on the PC's route. The phone's answer is only logged.
+pub async fn send_open_error(handle: &ContextHandle, trace: &TraceContext) {
+    let message = ContextSourceMessage {
+        r#type: Some(Type::CsErrorInfo(CsErrorInfo {
+            context_source_error_type: CONNECTION_OPEN_ERROR.to_string(),
+            trace_context: Some(proto_trace(trace)),
+        })),
+    };
+
+    match handle.send(&message, ContextRoute::Own, trace.clone()).await {
+        Ok(()) => debug!("open failure sent to the phone"),
+        Err(e) => warn!(error = %e, "open failure not delivered to the phone"),
     }
 }
 

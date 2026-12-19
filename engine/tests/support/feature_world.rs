@@ -45,6 +45,8 @@ pub fn feature_world_at(h: &Harness, stores: StoreLocation, item: DeviceInfoItem
         lock: h.lock.clone(),
         reachability: h.reachability.clone(),
         clock: clock.clone(),
+        // One configuration for the App layer and the features, as in the engine.
+        flags: h.app.flags().clone(),
         ..memory_edges()
     };
 

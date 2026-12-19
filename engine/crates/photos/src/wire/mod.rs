@@ -111,8 +111,6 @@ pub mod trace_name {
     /// Open and open-with.
     pub const ON_OPEN: &str = "OnOpen";
     pub const ON_DRAG: &str = "OnDrag";
-    /// Activating the new-photo notification.
-    pub const TOAST_CLICK: &str = "OnRemoteSnippingToastClick";
     /// Scenario of every full-resolution request (all go through the dispatcher: the messaging
     /// picker's direct fetch is not built).
     pub const HYDRATE_PHOTO: &str = "HydratePhoto";

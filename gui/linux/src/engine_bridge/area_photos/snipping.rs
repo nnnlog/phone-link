@@ -1,5 +1,5 @@
 //! New-photo notifications: their settings and the permission they need, and a click on one, which
-//! opens the photo in the default viewer (the photos feature's own notifications and the phone's).
+//! opens the photo in the default viewer.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -7,12 +7,10 @@ use std::sync::Arc;
 use cxx_qt::Threading;
 use phonelink_engine::api::FeatureApiError;
 use phonelink_engine::api::engine::Engine;
-use phonelink_engine::api::photos::PhotoAction;
 use phonelink_engine::api::remote_snipping::{RemoteSnippingChange, RemoteSnippingPermission};
 use serde_json::{Value, json};
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
-use super::action_file::action_file;
 use super::files::{self, OpenError};
 use super::quiet;
 use super::work::{WorkStopped, blocking};
@@ -23,11 +21,6 @@ use crate::l10n::translate;
 /// Why a clicked new photo did not open.
 #[derive(Debug, thiserror::Error)]
 enum NewPhotoOpenError {
-    /// The engine's full image of the photo was not read.
-    #[error(transparent)]
-    FullImage(#[from] FeatureApiError),
-    #[error("the engine has no full image of it")]
-    NoFullImage,
     #[error("its bytes are no image")]
     NotAnImage,
     /// The photo's file was not written; the text is what the window would show.
@@ -47,7 +40,6 @@ impl EngineBridge {
                 "enabled": settings.enabled,
                 "needsPermission": settings.needs_permission,
                 "requestingPermission": settings.requesting_permission,
-                "coversPhotosNotifications": settings.covers_photos_notifications,
             }),
             Err(e) => {
                 if !quiet(&e) && !matches!(e, FeatureApiError::NotAvailable { .. }) {
@@ -112,29 +104,5 @@ impl EngineBridge {
                 });
             }
         }
-    }
-
-    /// A new-photo notification was clicked and the engine stored the full image: it opens in the
-    /// default viewer when its name is a photo's or video's. Not started from the window, so a failure
-    /// is only logged.
-    pub(super) fn open_from_notification(self: Pin<&mut Self>, id: i64) {
-        let Some(engine) = self.engine.clone() else { return };
-        let file = match action_file(&engine, id, PhotoAction::Open) {
-            Ok(file) => file,
-            Err(e) => return info!(id, error = %e, "the clicked new photo is not opened"),
-        };
-
-        self.runtime.spawn(async move {
-            let opened = blocking(move || -> Result<(), NewPhotoOpenError> {
-                let data = engine.photos().full_image(id)?;
-                let Some(data) = data else { return Err(NewPhotoOpenError::NoFullImage) };
-                let path = files::write_photo(id, &file.file_name, &data).map_err(NewPhotoOpenError::NotWritten)?;
-                Ok(files::open_externally(&path.to_string_lossy())?)
-            })
-            .await;
-            if let Err(e) = opened {
-                warn!(id, error = %e, "the clicked new photo was not opened");
-            }
-        });
     }
 }

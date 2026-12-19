@@ -48,15 +48,33 @@ pub fn disconnect_reason(payload: &[u8]) -> i32 {
     }
 }
 
-/// The outbound `/PlatformDisconnectRequest`: Platform, `application/x-binary`, body
-/// `PlatformDisconnectRequest { trace_context = trace, reason = UNSPECIFIED }`. The PC never sends
-/// another reason.
-pub fn disconnect_request_message(trace: &TraceContext) -> TransportMessage {
-    let body = PlatformDisconnectRequest {
-        trace_context: Some(proto_trace(trace)),
-        reason: PlatformDisconnectRequestReason::Unspecified as i32,
+/// What a local stop's `/PlatformDisconnectRequest` says and how it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopKind {
+    /// Reason `UNSPECIFIED`, waiting for the phone's acknowledgement.
+    Default,
+    /// The session-lock stop: reason `PC_LOCK`, sent with `SkipPartnerAck`.
+    PcLock,
+}
+
+impl StopKind {
+    fn reason(self) -> PlatformDisconnectRequestReason {
+        match self {
+            Self::Default => PlatformDisconnectRequestReason::Unspecified,
+            Self::PcLock => PlatformDisconnectRequestReason::PcLock,
+        }
     }
-    .encode_to_vec();
+
+    fn skips_partner_ack(self) -> bool {
+        self == Self::PcLock
+    }
+}
+
+/// The outbound `/PlatformDisconnectRequest`: Platform, `application/x-binary`, body
+/// `PlatformDisconnectRequest { trace_context = trace, reason = kind's }`.
+pub fn disconnect_request_message(kind: StopKind, trace: &TraceContext) -> TransportMessage {
+    let body = PlatformDisconnectRequest { trace_context: Some(proto_trace(trace)), reason: kind.reason() as i32 }
+        .encode_to_vec();
 
     let headers = HeaderMap::from_pairs([
         (header::ROUTE, route::PLATFORM_DISCONNECT_REQUEST),
@@ -66,20 +84,26 @@ pub fn disconnect_request_message(trace: &TraceContext) -> TransportMessage {
     TransportMessage::new(MessageType::Platform, headers, body)
 }
 
-/// Sends the `/PlatformDisconnectRequest` of a stop whose trace context is `trace`: priority `0`,
-/// `OneWay | SkipWakeIfNotConnected` (+ `SkipPartnerAck` when asked), bounded by `timeout` (30 s).
+/// Sends the `/PlatformDisconnectRequest` of a stop of `kind` whose trace context is `trace`.
+///
+/// Priority `0`, `OneWay | SkipWakeIfNotConnected` (+ `SkipPartnerAck` for the lock's stop), bounded
+/// by `timeout` (30 s).
 pub async fn send_disconnect_request(
     router: &Router,
     partner: &DcgClient,
-    skip_partner_ack: bool,
+    kind: StopKind,
     timeout: Duration,
     trace: TraceContext,
 ) -> PlatformResponse {
-    let options =
-        SendOptions { one_way: true, skip_wake_if_not_connected: true, skip_partner_ack, ..SendOptions::NONE };
+    let options = SendOptions {
+        one_way: true,
+        skip_wake_if_not_connected: true,
+        skip_partner_ack: kind.skips_partner_ack(),
+        ..SendOptions::NONE
+    };
     let request = PlatformRequest {
         target: partner.clone(),
-        message: disconnect_request_message(&trace),
+        message: disconnect_request_message(kind, &trace),
         priority: priority::SESSION_CONTROL,
         options,
         timeout,

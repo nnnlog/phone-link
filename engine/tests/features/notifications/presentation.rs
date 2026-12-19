@@ -6,7 +6,6 @@ use crate::assert_matches;
 use crate::support::app_world;
 use crate::support::common::payload;
 use crate::support::notifications_world as support;
-use phonelink_engine::config::features::NotificationsConfig;
 use phonelink_engine::config::features::PhoneAppsConfig;
 
 use std::collections::HashMap;
@@ -119,6 +118,24 @@ async fn only_alert_once_updates_alert_again_only_with_multi_line_content() {
     // Without the flag an update alerts again.
     post_new(&w, "k", json!({"text": "four"})).await;
     assert_eq!(w.w.notifier.posted().len(), 3);
+}
+
+/// An only-alert-once update with multi-line content alerts again only when it differs from the stored
+/// version in its timestamp or in what it shows.
+#[tokio::test(start_paused = true)]
+async fn an_unchanged_multi_line_only_alert_once_update_does_not_alert_again() {
+    let w = world();
+    let lines = |l: serde_json::Value, timestamp: i64, app: &str| json!({"flags": 8, "timestamp": timestamp, "template": "x$InboxStyle", "textLines": l, "appName": app});
+    // Each post moves postTime's millisecond so the 20 s duplicate check does not decide.
+    post_new_at(&w, "k", NOW_MS, lines(json!(["a"]), NOW_MS, "Chat")).await;
+    post_new_at(&w, "k", NOW_MS + 1, lines(json!(["a"]), NOW_MS, "Renamed")).await;
+    assert_eq!(w.w.notifier.posted().len(), 1, "unchanged: appName is not compared");
+
+    post_new_at(&w, "k", NOW_MS + 2, lines(json!(["a", "b"]), NOW_MS, "Chat")).await;
+    assert_eq!(w.w.notifier.posted().len(), 2, "another line");
+
+    post_new_at(&w, "k", NOW_MS + 3, lines(json!(["a", "b"]), NOW_MS + 1, "Chat")).await;
+    assert_eq!(w.w.notifier.posted().len(), 3, "another timestamp");
 }
 
 #[tokio::test(start_paused = true)]
@@ -282,13 +299,54 @@ async fn throttling_pauses_a_package_with_one_notice_and_can_be_turned_off() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn throttling_follows_the_config() {
-    let config = NotificationsConfig { toast_throttling: false, ..NotificationsConfig::default() };
-    let w = world_with(Setup { config, ..Setup::default() });
+async fn throttling_is_off_while_its_flag_is_served_off() {
+    let w = world_with(Setup { served: vec![("NotificationToastThrottling", json!(false))], ..Setup::default() });
     for n in 0..6 {
         post_new(&w, &format!("k{n}"), json!({})).await;
     }
     assert!(w.w.notifier.posted().iter().all(|n| n.alert));
+}
+
+#[tokio::test(start_paused = true)]
+async fn served_throttling_parameters_apply_and_invalid_ones_all_take_the_defaults() {
+    // Threshold 2: the second alert within the period is silent, with the notice.
+    let w = world_with(Setup {
+        served: vec![
+            ("NotificationToastThrottlingThreshold", json!(2)),
+            ("NotificationToastThrottlingMonitoringPeriod", json!(10)),
+            ("NotificationToastThrottlingCooldownPeriod", json!(60)),
+        ],
+        ..Setup::default()
+    });
+    post_new(&w, "k0", json!({})).await;
+    post_new(&w, "k1", json!({})).await;
+    let calls = w.w.notifier.posted();
+    let alerts: Vec<bool> = calls.iter().filter(|n| !n.id.contains(":paused/")).map(|n| n.alert).collect();
+    assert_eq!(alerts, [true, false]);
+    assert!(calls.iter().any(|n| n.id.contains(":paused/")), "the notice");
+
+    // A monitoring period above the cooldown, or a value that is not a positive 32-bit integer:
+    // all three defaults (5 within 10 s), so 4 alerts all alert.
+    for invalid in [
+        vec![
+            ("NotificationToastThrottlingThreshold", json!(2)),
+            ("NotificationToastThrottlingMonitoringPeriod", json!(200)),
+        ],
+        vec![
+            ("NotificationToastThrottlingThreshold", json!(2)),
+            ("NotificationToastThrottlingCooldownPeriod", json!(0)),
+        ],
+        vec![
+            ("NotificationToastThrottlingThreshold", json!(2)),
+            ("NotificationToastThrottlingCooldownPeriod", json!(1_i64 << 32)),
+        ],
+    ] {
+        let w = world_with(Setup { served: invalid, ..Setup::default() });
+        for n in 0..4 {
+            post_new(&w, &format!("k{n}"), json!({})).await;
+        }
+        assert!(w.w.notifier.posted().iter().all(|n| n.alert));
+    }
 }
 
 #[tokio::test(start_paused = true)]

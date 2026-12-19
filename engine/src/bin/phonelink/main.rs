@@ -169,6 +169,8 @@ fn edges(cli: &Cli) -> Result<Edges, String> {
         // The CLI has no web view: an interactive sign-in refuses (a session must already be stored).
         web_sign_in: Arc::new(phonelink_engine::edge::standins::RefusingWebSignIn),
         token_transport: None,
+        // The CLI does not fetch the remote configuration; it reads the stored one.
+        flags: phonelink_engine::flags::Flags::default(),
     })
 }
 

@@ -5,6 +5,7 @@ use super::{EngineCore, EngineError, FetchMode, IdentityStack, auth_err};
 use crate::auth::AuthService;
 use crate::edge::LockState;
 use crate::features::shared::db::StoreError;
+use crate::platform::session_control::StopKind;
 use crate::platform::version::client_version_passes;
 use crate::platform::{PartnerSessions, PlatformRoutes};
 use crate::seams::{PartnerSessionControl, StartPolicy};
@@ -210,11 +211,13 @@ impl CdehStop {
         self.trace_names().1
     }
 
-    /// Whether the stop's `/PlatformDisconnectRequest` skips the phone's acknowledgement: only the
-    /// lock's stop, which completes once the request is sent to the hub and closes the hub connection
-    /// without waiting for the phone.
-    fn skips_partner_ack(self) -> bool {
-        self == Self::SessionLocked
+    /// The stop's `/PlatformDisconnectRequest`: the lock's says `PC_LOCK` and completes once it is sent
+    /// to the hub, closing the hub connection without waiting for the phone; every other waits.
+    fn kind(self) -> StopKind {
+        match self {
+            Self::SessionLocked => StopKind::PcLock,
+            Self::DeviceDisabled | Self::SessionLoopEnded => StopKind::Default,
+        }
     }
 
     /// A fresh root trace context whose trace state names the stop's scenario and trigger.
@@ -303,7 +306,7 @@ async fn run_change(
         SessionChange::Skip(refusal) => refusal.log(&phone, identity),
         SessionChange::Stop(stop) => {
             info!(%phone, identity_type = identity, trigger = stop.trigger_id(), "the identity's session stopping");
-            sessions.disconnect_with(&phone, stop.skips_partner_ack(), stop.trace()).await;
+            sessions.disconnect_with(&phone, stop.kind(), stop.trace()).await;
         }
         SessionChange::Start { request, trigger } => {
             info!(%phone, identity_type = identity, trigger = trigger.trigger_id(), "the identity's session starting");

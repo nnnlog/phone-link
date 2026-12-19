@@ -38,6 +38,7 @@ use tracing::{error, info, warn};
 
 use phonelink_core::config::{EngineConfig, display_name_from_host};
 use phonelink_core::edge::{EdgeError, Edges, LockState};
+use phonelink_core::flags::Flags;
 use phonelink_core::seams::{PartnerSessionControl, PlatformMessenger, SessionEvent};
 use phonelink_core::tap::Tap;
 use phonelink_core::types::{DcgClient, DeviceInfoItem};
@@ -325,6 +326,11 @@ impl AppLayer {
     /// The engine configuration the layer was built with.
     pub fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    /// The remote flags every layer reads.
+    pub fn flags(&self) -> &Flags {
+        &self.edges.flags
     }
 
     /// Selects `phone` and writes its record from its device-list entry (Android). The record is

@@ -24,6 +24,20 @@ const LIST_MAX_ACTIONS: usize = 4;
 const SAMSUNG_MESSAGES: &str = "com.samsung.android.messaging";
 /// Banners offer only actions whose `actionIndex` is below this.
 const BANNER_MAX_ACTION_INDEX: i32 = 3;
+/// The keys an only-alert-once update is compared on against the stored version of its key.
+const ALERT_ONCE_COMPARED_KEYS: [&str; 11] = [
+    "template",
+    "title",
+    "text",
+    "bigTitle",
+    "bigText",
+    "conversationTitle",
+    "subText",
+    "infoText",
+    "textLines",
+    "messages",
+    "senderNames",
+];
 
 /// Why an item JSON is malformed: the engine skips the item, applies the rest of its batch, and logs
 /// it.
@@ -151,6 +165,18 @@ fn int32_of(v: &Json) -> Option<i32> {
     v.as_i64().and_then(|i| i32::try_from(i).ok())
 }
 
+/// JSON equality with numbers compared by value and objects regardless of key order.
+fn json_equal(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Number(x), Json::Number(y)) => x.as_f64() == y.as_f64(),
+        (Json::Array(x), Json::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| json_equal(a, b)),
+        (Json::Object(x), Json::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| json_equal(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
 impl NotificationItem {
     /// Parses `text` with the Android rules, in this order: when `platform` and `version` are both
     /// present, `platform` must be `0`; `key` (string), `packageName` (string) and `postTime` (an
@@ -178,6 +204,11 @@ impl NotificationItem {
 
         check_read_while_stored(&obj)?;
         Ok(Self { key, package_name, post_time, obj })
+    }
+
+    /// The value of `k` unless it is absent or `null`.
+    fn non_null(&self, k: &str) -> Option<&Json> {
+        self.obj.get(k).filter(|v| !v.is_null())
     }
 
     fn string(&self, k: &str) -> Option<&str> {
@@ -218,6 +249,27 @@ impl NotificationItem {
     pub fn timestamp(&self) -> Option<i64> {
         let t = number_trunc(self.obj.get("timestamp")?)?;
         (t != 0 && (MIN_UNIX_MS..MAX_UNIX_MS).contains(&t)).then_some(t)
+    }
+
+    /// `timestamp` when it is an integer, non-zero and representable (Unix ms): what an only-alert-once
+    /// update is compared on.
+    fn integral_timestamp(&self) -> Option<i64> {
+        let t = self.obj.get("timestamp")?.as_i64()?;
+        (t != 0 && (MIN_UNIX_MS..MAX_UNIX_MS).contains(&t)).then_some(t)
+    }
+
+    /// The item is unchanged against `stored`, the version of its key stored before it, whose row keeps
+    /// the package name of its first insert, `stored_package_name`: the same package, the same
+    /// integral `timestamp` (an item without one is never unchanged), and each compared key absent or
+    /// `null` in both or equal as JSON.
+    pub fn unchanged_from(&self, stored: &NotificationItem, stored_package_name: &str) -> bool {
+        self.package_name == stored_package_name
+            && self.integral_timestamp().is_some_and(|t| stored.integral_timestamp() == Some(t))
+            && ALERT_ONCE_COMPARED_KEYS.iter().all(|k| match (self.non_null(k), stored.non_null(k)) {
+                (None, None) => true,
+                (Some(a), Some(b)) => json_equal(a, b),
+                _ => false,
+            })
     }
 
     /// The displayed time and the banner-recency time: `timestamp` when set, else `postTime`.

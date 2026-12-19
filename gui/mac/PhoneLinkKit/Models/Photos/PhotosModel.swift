@@ -163,8 +163,6 @@ public final class PhotosModel {
             if result.failed {
                 prompt = .failure(title: String(localized: "Couldn't Delete the Photo"), message: String(localized: "The photo is still on your phone."))
             }
-        case let .openImage(id):
-            openFromNotification(id)
         }
     }
 
@@ -958,42 +956,6 @@ public final class PhotosModel {
     nonisolated static func numberedFileName(_ name: PhotoFileName, number: Int) throws -> String {
         guard number > 1 else { return try PhotosTemporaryFiles.fileName(name) }
         return try PhotosTemporaryFiles.fileName(PhotoFileName(stem: "\(name.stem) \(number)", extension: name.extension))
-    }
-
-    /// A new-photo notification was clicked and the engine stored the full image: it opens in the
-    /// default viewer when its name is a photo's or video's. Not started from the window, so a failure
-    /// is only logged.
-    private func openFromNotification(_ id: Int64) {
-        let name: PhotoFileName
-        do {
-            name = try api.saveAsName(id: id)
-        } catch {
-            record(error, "clicked new photo not opened")
-            return
-        }
-
-        guard let type = UTType(filenameExtension: String(name.extension.dropFirst())), Self.isPhotoOrVideo(type)
-        else {
-            log.notice("clicked new photo \(id, privacy: .private) not opened; its name is no photo's or video's")
-            return
-        }
-
-        Task { [api, files] in
-            do {
-                let written = try await files.perform { () -> URL? in
-                    guard let data = try api.fullImage(id: id) else { return nil }
-                    return try files.writeFullImage(data, id: id, name: name)
-                }
-                guard let url = written else {
-                    log.notice("clicked new photo \(id, privacy: .private) not opened; the engine has no full image of it")
-                    return
-                }
-
-                try await openFile(url, nil)
-            } catch {
-                record(error, "clicked new photo not opened")
-            }
-        }
     }
 
     /// The image of a started action, or `nil` after the alert that says why there is none.

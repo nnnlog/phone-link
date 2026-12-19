@@ -11,7 +11,8 @@ use crate::{AudioButton, MirroringError, wire};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use phonelink_core::sync::MutexExt;
-use phonelink_nano::channel::message::InboundMessage;
+use phonelink_core::types::new_guid_lower;
+use phonelink_nano::channel::message::{InboundMessage, MessageChannel};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -493,7 +494,7 @@ impl Inner {
         let settings = self.settings();
         let geometry = self.presenter.display_geometry();
         let feature_type = values.apps_feature_type();
-        let fps = if self.config.max_fps_60 {
+        let fps = if self.env.edges.flags.bool(&wire::flag::MAX_FPS_60) {
             60
         } else if feature_type == AppsFeatureType::PhoneScreenOnly {
             30
@@ -508,22 +509,102 @@ impl Inner {
             dpi: geometry.dpi.into(),
             host_display_width: geometry.width.into(),
             host_display_height: geometry.height.into(),
+            // The display's physical density is not read; the phone ignores 0.
+            host_display_ppi: 0,
+            transaction_id: new_guid_lower(),
+            // The Mac's windows are never free-form.
+            free_form_enabled: false,
         };
 
+        let StartedWorkflow { inbound, others, .. } = started;
+        let mut inbound = merged(inbound, orchestrator.closed());
         let channel = Some(orchestrator.clone());
         send_on(&channel, scope::CONFIG, &wire::config(&config));
+        if values.free_form_capable() {
+            self.state.lock_or_panic().configuring = Some(orchestrator.clone());
+            let acknowledged = self.await_config_ack(&orchestrator, &mut inbound, &config).await;
+            self.state.lock_or_panic().configuring = None;
+            if let Err(failure) = acknowledged {
+                self.state.lock_or_panic().remote_started = false;
+                self.links.stop(workflow::REMOTE);
+                return Err(failure);
+            }
+        }
+
         send_on(&channel, scope::ALWAYS_EXPANDED, &wire::always_expanded(settings.always_expanded));
         self.state.lock_or_panic().orchestrator = Some(orchestrator.clone());
 
-        let StartedWorkflow { inbound, others, .. } = started;
-        let inbound = merged(inbound, orchestrator.closed());
         let me = self.clone();
         self.spawn(async move { me.orchestrator_inbound(orchestrator, inbound).await });
         let me = self.clone();
         self.spawn(async move { me.window_channels(others).await });
 
         self.phone_command(PhoneCommand::OnConnected, PhoneArgs::default());
+        self.request_idle_check();
         Ok(())
+    }
+
+    /// A free-form-capable phone acknowledges `config` with `defaultVirtualDisplaySize`; until it does,
+    /// `remote` is not open. The orchestrator's other messages are handled meanwhile.
+    async fn await_config_ack(
+        self: &Arc<Self>,
+        orchestrator: &Arc<MessageChannel>,
+        inbound: &mut mpsc::UnboundedReceiver<Scoped>,
+        sent: &wire::ConfigValues,
+    ) -> Result<(), SetupFailure> {
+        let deadline = tokio::time::sleep(self.config.config_ack);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                m = inbound.recv() => match m {
+                    Some(m) if m.scope == scope::DEFAULT_VIRTUAL_DISPLAY_SIZE => {
+                        if config_acknowledged(&m.m.body, sent) {
+                            debug!("display configuration acknowledged");
+                            return Ok(());
+                        }
+                    }
+                    Some(m) => self.orchestrator_message(orchestrator, &m),
+                    None => {
+                        warn!("orchestrator closed before the display configuration was acknowledged");
+                        return Err(SetupFailure::Unacknowledged(code::CONNECTION_CANCELED));
+                    }
+                },
+                () = &mut deadline => {
+                    warn!(
+                        elapsed_ms = self.config.config_ack.as_millis(),
+                        "display configuration not acknowledged; remote not opened"
+                    );
+                    return Err(SetupFailure::Unacknowledged(code::MESSAGE_CHANNEL_TIMED_OUT));
+                }
+            }
+        }
+    }
+}
+
+/// `defaultVirtualDisplaySize` acknowledges `sent` when it names its transaction and the free-form state
+/// it asked for.
+fn config_acknowledged(body: &[u8], sent: &wire::ConfigValues) -> bool {
+    let reply = match wire::parse_default_virtual_display_size(body) {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(error = %e, route = scope::DEFAULT_VIRTUAL_DISPLAY_SIZE, "malformed orchestrator message; dropped");
+            return false;
+        }
+    };
+    if reply.transaction_id != sent.transaction_id {
+        debug!("defaultVirtualDisplaySize for another configuration; dropped");
+        return false;
+    }
+    match reply.free_form_enabled {
+        Some(on) if on == sent.free_form_enabled => true,
+        Some(_) => {
+            warn!("defaultVirtualDisplaySize with the other free-form state; ignored");
+            false
+        }
+        None => {
+            warn!("defaultVirtualDisplaySize without the free-form state; ignored");
+            false
+        }
     }
 }
 

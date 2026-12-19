@@ -31,6 +31,7 @@ use phonelink_nano::channel::message::{InboundMessage, MessageChannel};
 use phonelink_nano::channel::{ChannelError, RawChannel};
 
 mod audio;
+mod idle;
 mod launch;
 mod nearby;
 mod notices;
@@ -81,12 +82,16 @@ enum SetupFailure {
     /// A precondition on the computer is off ("allow apps"): the connection closes with the code.
     #[error("apps are not allowed on this computer (status {0})")]
     Closed(i32),
+    /// The phone did not acknowledge the display configuration: its wait ran out (49) or the
+    /// orchestrator closed (268).
+    #[error("display configuration not acknowledged (status {0})")]
+    Unacknowledged(i32),
 }
 
 impl SetupFailure {
     fn code(&self) -> i32 {
         match self {
-            Self::Error(c) | Self::Closed(c) => *c,
+            Self::Error(c) | Self::Closed(c) | Self::Unacknowledged(c) => *c,
             Self::Start(e) => e.code(),
             Self::NotSent { code, .. } | Self::Malformed { code, .. } => *code,
         }
@@ -168,6 +173,9 @@ struct State {
     sessions: BTreeMap<String, Session>,
     next_order: u64,
     orchestrator: Option<Arc<MessageChannel>>,
+    /// The orchestrator whose display configuration waits for the phone's acknowledgement: until it
+    /// comes, `orchestrator` is not set and a `requestSession` on it waits for the set-up.
+    configuring: Option<Arc<MessageChannel>>,
     early: Option<Arc<MessageChannel>>,
     permission: Option<Arc<MessageChannel>>,
     nearby_channel: Option<Arc<MessageChannel>>,
@@ -210,6 +218,7 @@ struct State {
     /// Notification launches waiting for a result by key, for results that carry only the key.
     notification_keys: HashMap<String, String>,
     grouping: Grouping,
+    idle: idle::IdleMonitor,
 }
 
 impl State {
@@ -224,6 +233,7 @@ impl State {
             sessions: BTreeMap::new(),
             next_order: 0,
             orchestrator: None,
+            configuring: None,
             early: None,
             permission: None,
             nearby_channel: None,
@@ -249,6 +259,7 @@ impl State {
             phone_screen_active: false,
             notification_keys: HashMap::new(),
             grouping: Grouping::default(),
+            idle: idle::IdleMonitor::default(),
         }
     }
 }
@@ -263,6 +274,11 @@ struct Out {
     changed: Vec<String>,
     /// A notification to open on the phone: the phone-screen window became active.
     notification: Option<(String, i32)>,
+    /// The phone state changed or `remote` closed: the idle check is requested.
+    idle_check: bool,
+    /// Packages whose phone-initiated window became Connected or Closed, or was shown: the window
+    /// left behind by the phone's Back may close.
+    back_takeover: Vec<String>,
 }
 
 pub(crate) struct Inner {

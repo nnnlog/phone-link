@@ -169,13 +169,28 @@ pub struct BatchPlan<'a> {
     pub removals: Vec<&'a str>,
 }
 
+/// The row of a key as it was when a batch's upserts began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredVersion {
+    /// The package name the row's first insert stored (an update keeps it).
+    pub package_name: String,
+    pub json: String,
+}
+
 /// One upsert as applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upserted {
     pub key: String,
     pub operation: i32,
-    /// No row had the key when the upserts began (after the batch's session changes).
-    pub is_new: bool,
+    /// The key's row when the upserts began (after the batch's session changes); none for a new key.
+    pub previous: Option<StoredVersion>,
+}
+
+impl Upserted {
+    /// No row had the key when the upserts began.
+    pub fn is_new(&self) -> bool {
+        self.previous.is_none()
+    }
 }
 
 /// What a batch did to the store.
@@ -202,17 +217,19 @@ pub fn apply_batch(db: &FeatureDb, plan: &BatchPlan<'_>) -> Result<BatchEffects,
             effects.purged.extend(purge_outside_session(tx, s)?);
         }
 
-        let mut stored_before: Vec<(String, bool)> = Vec::new();
+        let mut stored_before: Vec<Option<StoredVersion>> = Vec::new();
         for (item, _, _) in &plan.upserts {
-            let present: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM notifications WHERE notification_id = ?1)",
-                [&item.key],
-                |r| r.get(0),
-            )?;
-            stored_before.push((item.key.clone(), present));
+            let previous = tx
+                .query_row(
+                    "SELECT package_name, json FROM notifications WHERE notification_id = ?1",
+                    [&item.key],
+                    |r| Ok(StoredVersion { package_name: r.get(0)?, json: r.get(1)? }),
+                )
+                .optional()?;
+            stored_before.push(previous);
         }
 
-        for ((item, json, op), (_, present)) in plan.upserts.iter().zip(&stored_before) {
+        for ((item, json, op), previous) in plan.upserts.iter().zip(stored_before) {
             let updated = tx.execute(
                 "UPDATE notifications SET json = ?1, post_time = ?2 WHERE notification_id = ?3",
                 params![json, item.post_time, item.key],
@@ -231,7 +248,7 @@ pub fn apply_batch(db: &FeatureDb, plan: &BatchPlan<'_>) -> Result<BatchEffects,
                     ],
                 )?;
             }
-            effects.upserted.push(Upserted { key: item.key.clone(), operation: *op, is_new: !present });
+            effects.upserted.push(Upserted { key: item.key.clone(), operation: *op, previous });
         }
 
         for k in &plan.removals {

@@ -21,8 +21,9 @@ fn reply(http_status: u16, status: ServiceRequestStatus) -> RestError {
 }
 
 #[test]
-fn the_dispatcher_calls_transport_failures_are_internet_errors_or_cancelled() {
+fn the_dispatcher_calls_transport_failures_are_internet_errors_timeouts_or_cancelled() {
     assert_eq!(dispatcher_status(&transport(TransportCause::Internet)), WakeStatus::InternetError);
+    assert_eq!(dispatcher_status(&transport(TransportCause::PolicyTimeout)), WakeStatus::RequestTimeout);
     assert_eq!(dispatcher_status(&transport(TransportCause::TimedOut)), WakeStatus::Cancelled);
     assert_eq!(dispatcher_status(&transport(TransportCause::Other)), WakeStatus::Failure);
 
@@ -47,6 +48,7 @@ fn services_token_failures_map_as_the_dispatcher_calls_auth_failures() {
         AuthError::from_rest(reply(500, ServiceRequestStatus::ServiceError)),
         AuthError::from_rest(reply(429, ServiceRequestStatus::TooManyRequests)),
         AuthError::from_rest(transport(TransportCause::TimedOut)),
+        AuthError::from_rest(transport(TransportCause::PolicyTimeout)),
         AuthError::from_rest(RestError::Policy {
             call: "SignIn",
             failure: PolicyFailure::BrokenCircuit { retry_after: Duration::from_secs(1) },

@@ -474,7 +474,9 @@ private final class FakePhoneApi: PhoneApi, @unchecked Sendable {
             model: nil,
             osVersion: nil,
             connected: true,
-            allFeaturesDisabled: false
+            allFeaturesDisabled: false,
+            needsLinkToWindowsUpdate: false,
+            needsAppUpdate: false
         )
     }
     override func phones() throws -> [PhoneChoice] {

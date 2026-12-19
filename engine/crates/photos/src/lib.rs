@@ -7,14 +7,12 @@
 //! | `sync` | the `mediaInfo` processor: reconciliation, the pending set, completion, malformed inbound data and replies |
 //! | `connect` | the contribution to the connect message |
 //! | [`dispatch`] | request scheduling, the common rules of outbound requests on /media/v1 (retries, stop-all, cancellation) |
-//! | `notify` | the new-photo notification and its activation |
 //! | this module | gating and state (feature gates, PC-side settings, the full-access reminder), triggers, permission requests, the media sync request and delete flows, the "syncing" indicator, the trace context name of each entry point, and the UI-facing API |
 //!
 //! Every photos request is a legacy App request on `/media/v1` sent with default options (not
 //! user-initiated) except the delete's timeout; permission requests are the shared `/permission`
-//! request sent user-initiated. Cross Device's new-photo notifications are a separate feature
-//! (`remote_snipping`); while it covers a phone, this feature posts no new-photo
-//! notification for it ([`NewPhotoGate`]).
+//! request sent user-initiated. It posts no new-photo notification: Cross Device's
+//! (`remote_snipping`) is the only one.
 
 #![cfg_attr(feature = "test-support", warn(unreachable_pub))]
 
@@ -23,12 +21,11 @@ pub mod store;
 pub mod wire;
 
 mod connect;
-mod notify;
 mod sync;
 
 use phonelink_core::config::features::PhotosConfig;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, broadcast};
@@ -44,15 +41,10 @@ mod access;
 mod delete;
 mod gallery;
 
-#[cfg(feature = "test-support")]
-pub use notify::{USER_INFO_MEDIA_ID, USER_INFO_PHONE, is_new_photo};
-
-use phonelink_features::NewPhotoGate;
 pub use wire::{capability, trace_name};
 
 use dispatch::{ImageState, ThumbState};
 use phonelink_core::sync::MutexExt;
-use phonelink_features::RegistrationError;
 use store::{PhotoRow, PhotosState, Setting};
 
 mod state;
@@ -70,9 +62,6 @@ pub enum PhotosEvent {
     FullImageStored { phone: DcgClient, id: i64 },
     /// A delete finished.
     DeleteFinished { phone: DcgClient, result: DeleteResult },
-    /// A new-photo notification was activated and the full image is stored: open it with the
-    /// system's default viewer (the bytes: [`Photos::full_image`]).
-    OpenImage { phone: DcgClient, id: i64 },
 }
 
 /// Why a UI call could not run.
@@ -180,8 +169,6 @@ pub struct PhotosStatus {
     /// The delete action is enabled (on Android ≥ 13: a photo-delete, post-notification or
     /// auto-launch permission is held).
     pub delete_enabled: bool,
-    /// PC-side "new-photo notifications".
-    pub new_photo_notifications: bool,
     /// Show the full-access reminder ([`Photos::request_full_access`],
     /// [`Photos::dismiss_full_access_reminder`]).
     pub full_access_reminder: bool,
@@ -297,8 +284,6 @@ pub(crate) struct UiState {
     /// them does not bring them back.
     pub(crate) hidden: HashSet<i64>,
     pub(crate) deleting: HashMap<i64, DeleteState>,
-    /// The previous new-photo pop-up, Unix ms.
-    pub(crate) last_popup_ms: Option<i64>,
     pub(crate) indicator: Indicator,
 }
 
@@ -355,9 +340,9 @@ pub struct Photos {
 }
 
 impl Photos {
-    /// Registers the `mediaInfo` processor factory, the connect provider and the `photos`
-    /// notification responder, opens the selected phone's store, and starts the cache maintenance
-    /// (now and every 24 h). Must run inside a tokio runtime.
+    /// Registers the `mediaInfo` processor factory and the connect provider, opens the selected
+    /// phone's store, and starts the cache maintenance (now and every 24 h). Must run inside a tokio
+    /// runtime.
     pub fn install(env: &FeatureEnv, config: PhotosConfig) -> Result<Arc<Self>, FeatureError> {
         validate_config(&config)?;
         let runtime = Handle::try_current()
@@ -365,16 +350,15 @@ impl Photos {
 
         let inner = Arc::new(PhotosInner {
             config,
+            flags: env.edges.flags.clone(),
             app: Arc::downgrade(&env.app),
             clock: env.edges.clock.clone(),
-            notifier: env.notifier.clone(),
             stores: PhoneStores::new(env.stores.clone(), store::FEATURE, store::MIGRATIONS),
             phones: Mutex::new(HashMap::new()),
             last_view: Mutex::new(None),
             events: broadcast::channel(256).0,
             runtime,
             shutdown: CancellationToken::new(),
-            new_photo_gate: OnceLock::new(),
         });
 
         env.app.register_processor_factory(
@@ -385,9 +369,6 @@ impl Photos {
             ConnectProvider::Photos,
             Arc::new(connect::PhotosContributor { inner: inner.clone() }),
         )?;
-        env.responses
-            .register(store::FEATURE, Arc::new(notify::PhotosResponder { inner: Arc::downgrade(&inner) }))
-            .map_err(RegistrationError::from)?;
 
         inner.spawn_app_listener(env.app.subscribe_events());
         if let Some(phone) = env.app.selected_phone() {
@@ -404,15 +385,6 @@ impl Photos {
     /// Events that tell the UI what to re-read.
     pub fn subscribe(&self) -> broadcast::Receiver<PhotosEvent> {
         self.inner.events.subscribe()
-    }
-
-    /// Sets the gate of the new-photo notification (once): a phone it reports covered gets none from
-    /// here.
-    pub fn set_new_photo_gate(&self, gate: Arc<dyn NewPhotoGate>) -> Result<(), FeatureError> {
-        self.inner
-            .new_photo_gate
-            .set(gate)
-            .map_err(|_| FeatureError::Programming("the photos new-photo gate is set once".into()))
     }
 
     fn current(&self) -> Result<(DcgClient, Arc<PhoneState>), PhotosError> {
@@ -451,9 +423,6 @@ impl Photos {
 }
 
 fn validate_config(config: &PhotosConfig) -> Result<(), FeatureError> {
-    if config.auto_hydrated_thumbnails_count < 0 {
-        return Err(FeatureError::Config("AutoHydratedThumbnailsCount must not be negative".into()));
-    }
     if config.thumbnail_batch == 0 || config.full_concurrency == 0 {
         return Err(FeatureError::Config("photos batch size and concurrency must be at least 1".into()));
     }

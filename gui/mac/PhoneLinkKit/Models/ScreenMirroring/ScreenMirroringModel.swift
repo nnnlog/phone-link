@@ -535,6 +535,11 @@ public final class ScreenMirroringModel {
         call("audio output change not passed on") { try $0.audioOutputChanged() }
     }
 
+    /// What the Mac's idle time is measured against changed (its power source): the idle check runs again.
+    public func idleInputsChanged() {
+        call("idle check request not passed on") { try $0.idleInputsChanged() }
+    }
+
     // MARK: - Settings
 
     /// Changes the phone's mirroring settings on this Mac.

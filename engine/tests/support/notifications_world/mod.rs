@@ -17,6 +17,7 @@ use phonelink_engine::app::{AppEvent, InboundDisposition};
 use phonelink_engine::codec::valueset::{self, Value, ValueSet};
 use phonelink_engine::features::notifications::{Notifications, NotificationsEvent, install};
 use phonelink_engine::features::{MessagingAlerts, StoreLocation};
+use phonelink_engine::flags::testing::serve;
 use phonelink_engine::seams::{PlatformRequest, PlatformResponse};
 use phonelink_engine::types::{DcgClient, TransportMessage};
 
@@ -49,6 +50,8 @@ impl MessagingAlerts for Consent {
 /// Options of a test world.
 pub struct Setup {
     pub config: NotificationsConfig,
+    /// The remote flags served before install (flag name, value).
+    pub served: Vec<(&'static str, serde_json::Value)>,
     pub messaging: Option<Arc<dyn MessagingAlerts>>,
     /// The device permission (record bit `0x40`) before install.
     pub device_permission: bool,
@@ -59,6 +62,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             config: NotificationsConfig::default(),
+            served: Vec::new(),
             messaging: None,
             device_permission: true,
             stores: StoreLocation::Memory,
@@ -76,6 +80,7 @@ pub fn world_with(setup: Setup) -> World {
     if setup.device_permission {
         h.app.update_phone_record(|r| r.set_permission(permission::NOTIFICATIONS_SYNC, true));
     }
+    serve(h.app.flags(), setup.served);
     let w = feature_world_at(&h, setup.stores, device_item(Some(ASYNC_TRUST_CUSTOM_DATA)));
     let n = install(&w.env, setup.config, setup.messaging).expect("notifications install");
     World { h, w, n }

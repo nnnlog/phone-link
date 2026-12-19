@@ -90,12 +90,13 @@ async fn transport_failures_are_classified_by_cause() {
 }
 
 #[test]
-fn transport_causes_map_to_internet_error_cancelled_or_no_status() {
+fn transport_causes_map_to_internet_error_request_timeout_cancelled_or_no_status() {
     let failure = |cause| RestError::Transport { call: "Wake", cause, detail: String::new() };
     assert_eq!(failure(TransportCause::Internet).status(), Some(ServiceRequestStatus::InternetError));
     assert!(failure(TransportCause::Internet).is_internet());
     assert_eq!(failure(TransportCause::TimedOut).status(), Some(ServiceRequestStatus::Cancelled));
     assert!(!failure(TransportCause::TimedOut).is_internet());
+    assert_eq!(failure(TransportCause::PolicyTimeout).status(), Some(ServiceRequestStatus::RequestTimeout));
     assert_eq!(failure(TransportCause::Other).status(), None);
 }
 

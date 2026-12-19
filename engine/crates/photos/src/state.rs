@@ -8,13 +8,12 @@ use phonelink_app::consts::{permission, platform};
 use phonelink_app::{AppEvent, AppLayer, AppOutcome, AppRequest, AppResponse, PhoneRecord};
 use phonelink_core::config::features::PhotosConfig;
 use phonelink_core::edge::Clock;
+use phonelink_core::flags::Flags;
 use phonelink_core::sync::MutexExt;
 use phonelink_core::types::{DcgClient, TraceContext};
-use phonelink_features::NewPhotoGate;
 use phonelink_features::shared::db::{PhoneStores, StoreError};
-use phonelink_features::shared::notifier::SystemNotifier;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, broadcast};
@@ -22,19 +21,33 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+/// The remote flags photos reads.
+mod flag {
+    use phonelink_core::flags::{BoolFlag, IntFlag};
+
+    /// The connect value, and the most inline thumbnails asked for per metadata message; fixed
+    /// for the process at its first read.
+    pub(super) const AUTO_HYDRATED_THUMBNAILS: IntFlag = IntFlag::on_app_start("AutoHydratedThumbnailsCount", 25);
+    /// No inline or per-item thumbnails; one batch per grid layout instead.
+    pub(super) const OPTIMIZED_THUMBNAILS: BoolFlag = BoolFlag::on_read("MediaOptimizedThumbnails", false);
+    /// The delete request's timeout (ms).
+    pub(super) const DELETE_TIMEOUT_MS: IntFlag = IntFlag::on_read("MediaDeleteTimeoutMs", 60_000);
+    /// Month grouping in the gallery.
+    pub(super) const GROUPING: BoolFlag = BoolFlag::on_read("MediaGrouping", false);
+}
+
 pub(crate) struct PhotosInner {
     pub(crate) config: PhotosConfig,
+    /// The remote flags ([`flag`]).
+    pub(crate) flags: Flags,
     pub(crate) app: Weak<AppLayer>,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) notifier: Arc<dyn SystemNotifier>,
     pub(super) stores: PhoneStores,
     pub(super) phones: Mutex<HashMap<DcgClient, Arc<PhoneState>>>,
     pub(super) last_view: Mutex<Option<RecordView>>,
     pub(super) events: broadcast::Sender<PhotosEvent>,
     pub(crate) runtime: Handle,
     pub(super) shutdown: CancellationToken,
-    /// Set once after install by the feature whose new-photo notifications take precedence.
-    pub(crate) new_photo_gate: OnceLock<Arc<dyn NewPhotoGate>>,
 }
 
 impl Drop for PhotosInner {
@@ -44,6 +57,30 @@ impl Drop for PhotosInner {
 }
 
 impl PhotosInner {
+    /// The inline thumbnail count: the low 32 bits of the flag, which the connect message carries.
+    #[expect(clippy::cast_possible_truncation, reason = "the connect value is the flag's low 32 bits")]
+    pub(crate) fn auto_hydrated_thumbnails(&self) -> i32 {
+        self.flags.int(&flag::AUTO_HYDRATED_THUMBNAILS) as i32
+    }
+
+    pub(crate) fn optimized_thumbnails(&self) -> bool {
+        self.flags.bool(&flag::OPTIMIZED_THUMBNAILS)
+    }
+
+    /// The delete request's timeout; a value that is not positive takes the default.
+    pub(crate) fn delete_timeout(&self) -> Duration {
+        let ms = self.flags.int(&flag::DELETE_TIMEOUT_MS);
+        let ms = u64::try_from(ms).ok().filter(|ms| *ms > 0).unwrap_or_else(|| {
+            warn!(value = ms, "served photo delete timeout is not positive; the default is used");
+            flag::DELETE_TIMEOUT_MS.default.unsigned_abs()
+        });
+        Duration::from_millis(ms)
+    }
+
+    pub(crate) fn grouping(&self) -> bool {
+        self.flags.bool(&flag::GROUPING)
+    }
+
     pub(crate) fn emit(&self, event: PhotosEvent) {
         // No receiver is not an error.
         let _ = self.events.send(event);
@@ -414,7 +451,6 @@ impl PhotosInner {
             deletion_allowed: st.deletion_allowed,
             delete_offered: delete_supported && st.deletion_allowed,
             delete_enabled,
-            new_photo_notifications: st.new_photo_notifications,
             full_access_reminder,
             syncing,
             up_to_date: st.up_to_date(),
@@ -422,7 +458,7 @@ impl PhotosInner {
             expected_sequence: st.expected_sequence,
             last_sync_ms: st.last_sync_ms,
             snapshot_size: self.config.media_info_snapshot_size,
-            grouping: self.config.media_grouping,
+            grouping: self.grouping(),
         }
     }
 }

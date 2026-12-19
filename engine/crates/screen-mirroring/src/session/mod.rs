@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::AudioButton;
 use super::drag::WindowDrag;
@@ -141,6 +141,18 @@ pub enum TrueTouchBypass {
     Claimed,
 }
 
+/// Whether the phone's Back left the window behind.
+///
+/// [`BackState::ClosedByBack`]: the phone closed it for Back. [`BackState::Committed`]: it closes
+/// because the phone opened its app again in another window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackState {
+    #[default]
+    None,
+    ClosedByBack,
+    Committed,
+}
+
 pub struct Bound {
     pub message: Arc<MessageChannel>,
     pub blob: Arc<BlobChannel>,
@@ -172,8 +184,10 @@ pub struct Session {
     /// reported itself ready with, until the window errs, restarts or is closed on the phone.
     pub recent_task_id: i64,
     pub focus: FocusableState,
-    /// The window can present video.
+    /// The window can present video: it has been shown.
     pub window_ready: bool,
+    /// Whether the phone's Back left the window behind.
+    pub back: BackState,
     pub window_ready_notify: Arc<Notify>,
     /// The phone asked to move the app to the computer: its transaction and whether it is a task transfer.
     pub move_to_virtual_display: Option<(String, bool)>,
@@ -220,6 +234,7 @@ impl Session {
             recent_task_id: NO_RECENT_TASK,
             focus: FocusableState::NotInFocus,
             window_ready: false,
+            back: BackState::None,
             window_ready_notify: Arc::new(Notify::new()),
             move_to_virtual_display: None,
             current_layout: None,
@@ -243,6 +258,17 @@ impl Session {
             return false;
         }
         self.recent_task_id = task;
+        true
+    }
+
+    /// A relaunch of the window: refused once its Back takeover is committed; any other clears the
+    /// Back mark.
+    pub fn begin_relaunch(&mut self) -> bool {
+        if self.back == BackState::Committed {
+            info!(session = %self.id, "relaunch after the Back takeover closed the window; ignored");
+            return false;
+        }
+        self.back = BackState::None;
         true
     }
 

@@ -18,6 +18,7 @@ use phonelink_engine::codec::valueset::{self, ValueSet};
 use phonelink_engine::edge::Clock;
 use phonelink_engine::features::StoreLocation;
 use phonelink_engine::features::photos::{FileAction, Photos, PhotosEvent};
+use phonelink_engine::flags::testing::serve;
 use phonelink_engine::seams::PlatformResponse;
 use phonelink_engine::types::{DeviceInfoItem, TransportMessage};
 
@@ -80,6 +81,16 @@ pub fn world_with(config: PhotosConfig, custom_data: Option<&str>) -> World {
 
 pub fn world() -> World {
     world_with(PhotosConfig::default(), None)
+}
+
+/// A world whose remote configuration serves `values` (flag name, value) from before the install, so
+/// flags fixed at their first read take them too.
+pub fn world_serving(values: Vec<(&'static str, serde_json::Value)>) -> World {
+    let h = Harness::with_custom_data(Some(ASYNC_TRUST_CUSTOM_DATA));
+    serve(h.app.flags(), values);
+    let w = feature_world_at(&h, StoreLocation::Memory, device_item(Some(ASYNC_TRUST_CUSTOM_DATA)));
+    let photos = Photos::install(&w.env, PhotosConfig::default()).expect("photos installs");
+    World { h, w, photos }
 }
 
 pub fn world_at(config: PhotosConfig, stores: StoreLocation, custom_data: Option<&str>) -> World {

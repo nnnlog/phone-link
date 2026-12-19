@@ -618,7 +618,9 @@ private func makeState(
         throttlingEnabled: true,
         lowRamDevice: lowRam,
         setupCompleted: true,
-        postNotificationNeeded: postNotification
+        postNotificationNeeded: postNotification,
+        quietByDefault: false,
+        defaultPreference: AppNotificationFlags(feed: true, banner: true, otherBits: 0)
     )
 }
 

@@ -40,6 +40,8 @@ pub struct EngineConfig {
     pub nano: NanoConfig,
     /// The features.
     pub features: FeaturesConfig,
+    /// The fetch of Phone Link's remote flags.
+    pub remote_config: RemoteConfigConfig,
 }
 
 impl EngineConfig {
@@ -75,6 +77,32 @@ pub struct CdehIdentity {
     pub profile: Profile,
     /// Its enrollment `metadata.capabilities` before the feature switches add theirs.
     pub capabilities: Vec<String>,
+}
+
+/// The fetch of Phone Link's remote flags: where, how often, and how long one fetch may take.
+#[derive(Debug, Clone)]
+pub struct RemoteConfigConfig {
+    /// The endpoint, and the one used while the flag that selects the self-hosted service is on.
+    pub endpoint: String,
+    pub self_hosted_endpoint: String,
+    /// A fetch at each start, then one this often while the engine runs.
+    pub refresh_interval: Duration,
+    /// The waits before each retry of a failed request; their count is the number of retries.
+    pub retry_delays: Vec<Duration>,
+    /// One fetch, retries included, is cancelled this long after it starts.
+    pub fetch_timeout: Duration,
+}
+
+impl Default for RemoteConfigConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: constants::remote_config::ENDPOINT.into(),
+            self_hosted_endpoint: constants::remote_config::SELF_HOSTED_ENDPOINT.into(),
+            refresh_interval: mins(720),
+            retry_delays: vec![secs(2), secs(4), secs(8)],
+            fetch_timeout: secs(60),
+        }
+    }
 }
 
 /// Where every request goes. Production values by default; tests replace all of them.
@@ -401,10 +429,6 @@ impl Default for DcgConfig {
 /// Platform routes and the per-partner connection: preconditions, state and timers.
 #[derive(Debug, Clone)]
 pub struct PlatformConfig {
-    /// Send `/SessionValidation` on every connect.
-    pub session_validation_enabled: bool,
-    /// Adds `NANO_TRANSPORT_PREFERENCE`; off.
-    pub enable_nano_transport_preference: bool,
     pub request_timeout: Duration,
     pub connection_timeout: Duration,
     pub session_maximum_wait: Duration,
@@ -416,8 +440,6 @@ pub struct PlatformConfig {
 impl Default for PlatformConfig {
     fn default() -> Self {
         Self {
-            session_validation_enabled: true,
-            enable_nano_transport_preference: false,
             request_timeout: secs(120),
             connection_timeout: secs(70),
             session_maximum_wait: secs(120),
@@ -435,8 +457,6 @@ pub struct AppConfig {
     pub contract_version: f64,
     pub request_timeout: Duration,
     pub background_connect_timeout: Duration,
-    /// At most one connect per this interval when the platform connection becomes `Connected`.
-    pub connect_on_connected_cooldown: Duration,
 }
 
 impl Default for AppConfig {
@@ -446,7 +466,6 @@ impl Default for AppConfig {
             contract_version: constants::APP_LAYER_CONTRACT_VERSION,
             request_timeout: secs(120),
             background_connect_timeout: secs(600),
-            connect_on_connected_cooldown: secs(60),
         }
     }
 }
@@ -473,19 +492,6 @@ pub struct NanoConfig {
     /// Screen mirroring opens its connection over the device-connection path (when the phone also
     /// advertises it) instead of `/nanohandshake`.
     pub mirroring_over_device_connection: bool,
-    /// The `IceStun` attempt of the screen-mirroring path takes its STUN server from a `CloudRelay`
-    /// STUN-only fetch; otherwise from [`Self::mirroring_stun_servers`].
-    pub mirroring_stun_from_cloud_relay: bool,
-    /// Comma-separated STUN servers; the first is the screen-mirroring path's.
-    pub mirroring_stun_servers: String,
-    /// The screen-mirroring path also races `IceStunAndTurn` (with a `CloudRelay` STUN+TURN fetch) and
-    /// ignores [`Self::mirroring_attempts`].
-    pub mirroring_turn: bool,
-    /// Which screen-mirroring attempts run: bits `Ip 1`, `Ice 2`, `IceStun 4`; 0 or no known bit = all.
-    pub mirroring_attempts: u32,
-    /// Comma-separated STUN hosts for the phone's NAT test; sent with the first attempt when there are
-    /// at least two.
-    pub mirroring_diagnostics_servers: String,
 }
 
 impl Default for NanoConfig {
@@ -499,11 +505,6 @@ impl Default for NanoConfig {
             named_streams_close_timeout: secs(10),
             mirroring_unrecovered_close: secs(45),
             mirroring_over_device_connection: false,
-            mirroring_stun_from_cloud_relay: false,
-            mirroring_stun_servers: String::new(),
-            mirroring_turn: false,
-            mirroring_attempts: 0,
-            mirroring_diagnostics_servers: String::new(),
         }
     }
 }

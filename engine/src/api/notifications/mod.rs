@@ -146,6 +146,11 @@ pub struct NotificationsState {
     /// The first setup stage: Link to Windows on the phone (Android 13 or later) needs the
     /// permission to post notifications, which the user grants on the phone.
     pub post_notification_needed: bool,
+    /// Apps without a setting of their own follow [`Self::default_preference`]; the UI offers the
+    /// default, which `apply_preferences` changes.
+    pub quiet_by_default: bool,
+    /// The default the user chose; banners and list until then.
+    pub default_preference: AppNotificationFlags,
 }
 
 impl From<&NotificationsStatus> for NotificationsState {
@@ -164,6 +169,8 @@ impl From<&NotificationsStatus> for NotificationsState {
             low_ram_device: s.low_ram_device,
             setup_completed: s.setup_completed,
             post_notification_needed: s.post_notification_needed,
+            quiet_by_default: s.quiet_by_default,
+            default_preference: s.default_preference.into(),
         }
     }
 }

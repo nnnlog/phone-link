@@ -22,6 +22,8 @@ pub mod code {
     pub const WINDOWS_CLOSED: i32 = 84;
     pub const PEER_ENDED: i32 = 85;
     pub const EXPIRED: i32 = 86;
+    /// The computer was idle for its display-off time.
+    pub const PC_IDLE: i32 = 89;
     pub const METERED_ALTERNATE: i32 = 96;
     pub const CONNECTION_FAILED: i32 = 256;
     pub const CONNECTION_TIMED_OUT: i32 = 257;
@@ -48,6 +50,8 @@ pub enum ErrorKind {
     LaunchFailed,
     PermissionOff,
     Disconnected,
+    /// The computer was idle: streaming paused.
+    StreamingPaused,
     TimedOut,
     CannotConnectDirectly,
     PhoneUnreachable,
@@ -83,6 +87,7 @@ pub fn error_kind(code: i32) -> (ErrorKind, ErrorAction) {
         code::LAUNCH_FAILED => (K::LaunchFailed, A::Retry),
         code::PC_PERMISSION => (K::PermissionOff, A::AllowAndRetry),
         80 | 81 | 82 | 85 => (K::Disconnected, A::Connect),
+        code::PC_IDLE => (K::StreamingPaused, A::Connect),
         257 | 603 => (K::TimedOut, A::Connect),
         267 | 608 => (K::CannotConnectDirectly, A::Retry),
         606 => (K::PhoneUnreachable, A::Connect),

@@ -34,16 +34,6 @@ SettingsPane {
             onToggled: EngineBridge.perform("photos.setConsent", String(checked))
         }
 
-        // A phone that sends its own new-photo notifications has the switch below instead.
-        MacSwitch {
-            Layout.fillWidth: true
-            visible: pane.newPhotos === null || pane.newPhotos.coversPhotosNotifications !== true
-            text: L10n.t("Notify me about new photos")
-            enabled: pane.consent
-            checked: pane.connected && pane.photos.newPhotoNotifications === true
-            onToggled: EngineBridge.perform("photos.setNotifications", String(checked))
-        }
-
         MacSwitch {
             Layout.fillWidth: true
             text: L10n.t("Allow deleting photos from this computer")

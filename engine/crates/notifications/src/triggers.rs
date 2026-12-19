@@ -176,6 +176,27 @@ impl Inner {
         });
     }
 
+    /// Announces each new remote configuration for the selected phone: quiet by default decides the
+    /// status's default and every app's banner flag.
+    pub(crate) fn spawn_flag_watcher(&self) {
+        let mut changes = self.flags.subscribe();
+        let weak = self.weak_self.clone();
+        let shutdown = self.shutdown.clone();
+
+        self.runtime.spawn(async move {
+            loop {
+                let changed = tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    changed = changes.changed() => changed,
+                };
+                let (Ok(()), Some(inner)) = (changed, weak.upgrade()) else { break };
+                let Some(phone) = inner.app.upgrade().and_then(|app| app.selected_phone()) else { continue };
+                inner.emit(NotificationsEvent::StatusChanged { phone: phone.clone() });
+                inner.emit(NotificationsEvent::SettingsChanged { phone });
+            }
+        });
+    }
+
     /// A newly selected phone starts draining its action queue and gets its permission inputs
     /// recorded; a change of its capability bits or of the post-notification setup stage (its
     /// permissions or OS version) is announced.

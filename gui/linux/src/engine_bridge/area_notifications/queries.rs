@@ -12,7 +12,7 @@ use tracing::{info, warn};
 use super::phone_id;
 use super::state::PaneRequest;
 use crate::engine_bridge::EngineBridge;
-use crate::views::notifications::{AppRow, app_rows_json};
+use crate::views::notifications::{AppChoice, AppRow, app_rows_json};
 
 /// Whether a notification can open on the phone in a window here: it can while the phone shows its
 /// screen and its apps on this computer.
@@ -85,6 +85,10 @@ impl EngineBridge {
             "sensitivePermission": state.sensitive_permission,
             "requestingAccess": area.pane_requests.contains(&PaneRequest::Access),
             "requestingSensitive": area.pane_requests.contains(&PaneRequest::SensitiveContent),
+            // How notifications reach this computer from apps without a choice of their own; `null` while
+            // every app shows banners by default and there is no default to choose.
+            "defaultChoice": state.quiet_by_default.then(|| AppChoice::of(state.default_preference).name()),
+            "defaultPending": area.default_pending,
         })
     }
 

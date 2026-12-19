@@ -4,10 +4,10 @@
 //! `gui/linux/` depends on it as a Rust crate — and the headless `phonelink` CLI.
 //!
 //! The public modules are what the apps and the CLI use: [`api`] (the `uniffi` surface), [`engine`]
-//! (the core an embedder builds and runs), [`edge`] (the OS edges), [`config`], [`constants`], [`codec`]
-//! (the CLI's decoder) and [`tap`]. The other layers are re-exported at the paths this crate's code uses;
-//! the `test-support` feature makes them public so the tests in `tests/` drive each layer through its
-//! own interface by one path.
+//! (the core an embedder builds and runs), [`edge`] (the OS edges), [`flags`] (the remote flags every
+//! layer reads), [`config`], [`constants`], [`codec`] (the CLI's decoder) and [`tap`]. The other layers
+//! are re-exported at the paths this crate's code uses; the `test-support` feature makes them public
+//! so the tests in `tests/` drive each layer through its own interface by one path.
 
 // With the layers public, a `pub` item no path reaches should be `pub(crate)`. In the app build every
 // layer is private, so the lint would flag every item there.
@@ -21,6 +21,7 @@ pub use phonelink_core::config;
 pub use phonelink_core::constants;
 pub use phonelink_core::edge;
 pub mod engine;
+pub use phonelink_core::flags;
 pub use phonelink_core::tap;
 
 // The layers beneath the public modules: private to the crate, public under the `test-support`
@@ -52,6 +53,10 @@ pub use phonelink_core::logging;
 use phonelink_core::logging;
 #[cfg(feature = "test-support")]
 pub use phonelink_core::net;
+#[cfg(feature = "test-support")]
+pub use phonelink_core::remote_config;
+#[cfg(not(feature = "test-support"))]
+use phonelink_core::remote_config;
 #[cfg(feature = "test-support")]
 pub use phonelink_core::seams;
 #[cfg(not(feature = "test-support"))]

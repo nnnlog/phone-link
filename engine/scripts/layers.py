@@ -24,9 +24,10 @@ RANKS = {
     "crates/core/src": {
         "types": 0, "time": 0, "sync": 0,
         "constants": 1, "net": 1, "tap": 1, "logging": 1,
-        "config": 2, "codec": 2,
+        "config": 2, "codec": 2, "flags": 2,
         "edge": 3,
         "identification": 4, "seams": 4,
+        "remote_config": 5,
     },
     "crates/transport/src": {
         "auth": 5, "dcg": 5, "relay": 5,

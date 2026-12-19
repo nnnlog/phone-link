@@ -14,8 +14,6 @@ pub struct DeviceStatusConfig {
     pub do_not_disturb_confirmation: Duration,
     /// The ringer confirmation delay.
     pub ringer_confirmation: Duration,
-    /// Ring my phone (default on): the ring control exists for a phone that can ring.
-    pub ring_my_phone_enabled: bool,
     /// A ringing control offers stop (default on).
     pub stop_ring_my_phone_enabled: bool,
     /// How long the ring control shows the phone ringing.
@@ -34,7 +32,6 @@ impl Default for DeviceStatusConfig {
             android15_do_not_disturb: true,
             do_not_disturb_confirmation: Duration::from_secs(5),
             ringer_confirmation: Duration::from_secs(20),
-            ring_my_phone_enabled: true,
             stop_ring_my_phone_enabled: true,
             ring_my_phone_countdown: Duration::from_secs(20),
             ring_my_phone_request_timeout: Duration::from_secs(120),

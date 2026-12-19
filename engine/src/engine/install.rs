@@ -6,6 +6,7 @@ use crate::features::installed::{CdehSide, FeatureConnections};
 use crate::features::remote_control::DeviceListRefresh;
 use crate::features::shared::nano_channels::NanoShareChannels;
 use crate::features::shared::peers::DisplayedPeers;
+use crate::features::shared::persistent_channel::{InternalChannels, PersistentChannels};
 use crate::features::{FeatureEnv, Features, PeerDirectory};
 use crate::seams::{PartnerSessionControl, TokenSource};
 use std::sync::Arc;
@@ -51,6 +52,15 @@ impl EngineCore {
         let camera_channels = NanoCameraChannels::new(share_channels.clone());
         let cdeh_routes =
             cdeh_routes.ok_or_else(|| setup_err("the CDEH identity's platform routes are not installed"))?;
+
+        // The persistent messaging channel to each phone the CDEH identity connects to, over the same
+        // device connections.
+        let persistent = PersistentChannels::install(
+            share_channels.clone() as Arc<dyn InternalChannels>,
+            cdeh_routes.validator.clone(),
+            cdeh_sessions.clone(),
+        );
+        let _ = self.persistent_channels.set(persistent);
 
         // Screen mirroring opens its own connection over the App layer's `/nanohandshake`, with the
         // primary identity's CloudRelay servers for the selected phone's environment.

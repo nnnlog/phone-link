@@ -190,6 +190,70 @@ async fn device_connection_creates_a_platform_channel() {
 }
 
 #[tokio::test]
+async fn the_persistent_messaging_channel_is_created_in_its_own_trace_and_scoped_under_internal_messaging() {
+    let phone = FakePhone::start(Mode::IpSrtp).await;
+    let connection = open_ip(&phone).await;
+    let phone_dc = phone.create_channel(DEVICE_CONNECTION);
+    let (device, ph_dc) = tokio::join!(
+        DeviceConnection::complete(partner(), connection, NanoConfig::default()),
+        MessageChannel::open(phone_dc),
+    );
+    let (device, ph_dc) = (device.unwrap(), ph_dc.unwrap());
+
+    let mut requests = ph_dc.register(CREATE_REQUEST_TARGET);
+    let scenario = "internalMessaging_F52ED1B1-E828-4C13-A61F-75E48526424F";
+    let creation = phonelink_engine::types::TraceContext::new_root(vec![("ypScenarioId".into(), "X".into())]);
+    let create = device.create_platform_channel_listening_in(
+        PlatformChannelType::InternalMessaging,
+        scenario,
+        HashMap::new(),
+        &[""],
+        &creation,
+    );
+    let phone_side = async {
+        let m = tokio::time::timeout(Duration::from_secs(5), requests.recv()).await.unwrap().unwrap();
+        let request = ProtoCreatePlatformChannelRequest::decode(m.body.as_slice()).unwrap();
+        assert_eq!(request.r#type, 3, "InternalMessaging");
+
+        // The creation's own ids, without its trace state.
+        let trace = request.trace_context.clone().unwrap();
+        assert_eq!(trace.trace_id, creation.trace_id);
+        assert_eq!(trace.correlation_id, creation.correlation_id);
+        assert_eq!(trace.parent_id, creation.parent_id.clone().unwrap_or_default());
+        assert!(trace.trace_state.is_empty());
+
+        let consumer = &request.channel_id;
+        let msg = phone.create_channel(&format!(
+            "Microsoft::Basix::Dct::Channel::Class::Messaging,2,4,ScenarioId={scenario}&ConsumerId={consumer}"
+        ));
+        let result = ProtoPeerPlatformChannelCreationResult {
+            r#type: 3,
+            scenario_id: scenario.into(),
+            result_code: ProtoCreatePlatformChannelStatus::Success as i32,
+            trace_context: request.trace_context.clone(),
+            result_reason: 1,
+            channel_id: request.channel_id.clone(),
+        };
+        ph_dc.send(CREATION_RESULT_TARGET, &result.encode_to_vec()).unwrap();
+        MessageChannel::open(msg).await.unwrap()
+    };
+
+    let (platform, ph_msg) = tokio::join!(create, phone_side);
+    let (platform, mut listeners) = platform.unwrap();
+    let mut inbound = listeners.remove("").unwrap();
+
+    let mut at_phone = ph_msg.register("/InternalMessaging/ChannelValidation");
+    platform.message.send("/InternalMessaging/ChannelValidation", b"validation").unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(5), at_phone.recv()).await.unwrap().unwrap();
+    assert_eq!(m.body, b"validation");
+
+    // Every message under the scope reaches the one listener, with its full target.
+    ph_msg.send("/InternalMessaging/ChannelValidation", b"reply").unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(5), inbound.recv()).await.unwrap().unwrap();
+    assert_eq!((m.target.as_str(), m.body.as_slice()), ("/InternalMessaging/ChannelValidation", &b"reply"[..]));
+}
+
+#[tokio::test]
 async fn refused_platform_channel_maps_the_result() {
     let phone = FakePhone::start(Mode::IpSrtp).await;
     let connection = open_ip(&phone).await;

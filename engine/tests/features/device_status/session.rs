@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use device_status_world::*;
+use phonelink_engine::app::StatusKeys;
 use phonelink_engine::app::consts::permission;
 use phonelink_engine::codec::valueset::{Value, ValueSet};
 use phonelink_engine::features::device_status::{
@@ -16,7 +17,7 @@ use phonelink_engine::features::device_status::{
     RadioState, RingerControl, RingerShown, WifiItem,
 };
 use phonelink_engine::proto::device_info::v1::{DeviceStatus as PbDeviceStatus, DeviceStatusResponseStatus};
-use phonelink_engine::types::PartnerDisconnectReason;
+use phonelink_engine::types::{DcgClient, PartnerDisconnectReason};
 use platform_world::{phone_id, settle};
 
 const OK: i32 = DeviceStatusResponseStatus::Ok as i32;
@@ -114,7 +115,8 @@ async fn one_status_from_both_models_by_the_precedence_rule() {
     assert_eq!(v.wifi, WifiItem::Bars(3), "still CDEH's");
     assert_eq!(v.ringer.unwrap().shown, RingerShown::Mode(0));
 
-    // A push changes only what Phone Link has not delivered; `is_connection_metered` is CDEH's alone.
+    // The selected phone's push writes both models, so its values show; `is_connection_metered`
+    // is CDEH's alone.
     let push = status_message(
         OK,
         Some(PbDeviceStatus {
@@ -126,11 +128,13 @@ async fn one_status_from_both_models_by_the_precedence_rule() {
         }),
     );
     sw.phone_publishes(8, "m-1", push).await;
+    settle().await;
 
     let v = ds.status(&phone_id());
-    assert_eq!(v.battery, BatteryItem::Level { percent: 80, charging: false, power_save: false });
+    assert_eq!(v.battery, BatteryItem::Level { percent: 5, charging: false, power_save: false });
     assert_eq!(v.wifi, WifiItem::NotConnected);
     assert_eq!((v.mobile_data, v.metered), (Some(false), true));
+    assert_eq!(v.bluetooth, RadioState::Unknown, "the push's 0 read as Phone Link reads it");
 
     // Disconnected: everything unknown, the controls disabled, both models kept.
     sw.w.hub.partner_leaves(&phone_id(), PartnerDisconnectReason::LocalHubDisconnect);
@@ -144,7 +148,7 @@ async fn one_status_from_both_models_by_the_precedence_rule() {
     );
     assert_eq!(v.do_not_disturb, Some(DndControl { shown: DndShown::Unknown, enabled: false }));
     assert!(ds.cdeh_status(&phone_id()).is_some());
-    assert_eq!(sw.app.phone_record().unwrap().status_keys.battery_percent, Some(80));
+    assert_eq!(sw.app.phone_record().unwrap().status_keys.battery_percent, Some(5));
 }
 
 #[tokio::test(start_paused = true)]
@@ -194,37 +198,37 @@ async fn a_reverted_dnd_value_ends_when_the_selected_value_changes() {
     assert_eq!(shown(), DndShown::Status { status: 2, on: true }, "the stale reverted 3 does not come back");
 }
 
-/// Ringer: a CDEH change while pending does not stop the 20 s delay (only a Phone Link change
-/// does), so the revert lands over another selected value; once that value
-/// changes, the reverted mode is gone for good.
+/// The selected phone's push writes the Phone Link model, so it confirms a pending ringer change as
+/// a `deviceStatus` item does: the first ringer value Phone Link receives is a change even when it
+/// equals CDEH's. No revert follows.
 #[tokio::test(start_paused = true)]
-async fn a_reverted_ringer_value_ends_when_the_selected_value_changes() {
+async fn a_push_of_the_selected_phone_confirms_a_pending_ringer() {
     let (sw, ds) = cdeh_only(1, 2).await;
     let shown = || ds.status(&phone_id()).ringer.unwrap().shown;
 
     assert_eq!(ds.cycle_ringer_mode(&phone_id()), ControlOutcome::Sent { command_type: 3, value: 1 });
-    sw.phone_publishes(8, "m-1", cdeh(1, 0)).await;
-    assert_eq!(shown(), RingerShown::TurningVibrate, "a CDEH change does not confirm");
+    assert_eq!(shown(), RingerShown::TurningVibrate);
+    sw.phone_publishes(8, "m-1", cdeh(1, 2)).await;
+    settle().await;
+    assert_eq!(shown(), RingerShown::Mode(2), "confirmed by the Phone Link change");
 
     tokio::time::sleep(Duration::from_secs(21)).await;
-    assert_eq!(shown(), RingerShown::Mode(2), "reverted to normal over a selected 0");
-
-    sw.phone_publishes(8, "m-2", cdeh(1, 1)).await;
-    assert_eq!(shown(), RingerShown::Mode(1));
-    sw.phone_publishes(8, "m-3", cdeh(1, 0)).await;
-    assert_eq!(shown(), RingerShown::Mode(0), "the stale reverted 2 does not come back");
+    assert_eq!(shown(), RingerShown::Mode(2), "no revert");
 }
 
-/// On the wire, the next ringer command follows the selected mode, not a stale reverted one (`2 → 1 → 0 → 2`:
-/// from silent, normal).
+/// On the wire, the next ringer command follows the selected mode once a revert ended (`2 → 1`,
+/// reverted to `2`, then `0` → `2`: from silent, normal).
 #[tokio::test(start_paused = true)]
 async fn the_next_ringer_command_follows_the_selected_mode_after_a_revert_ended() {
     let (sw, ds) = cdeh_only(1, 2).await;
+    let shown = || ds.status(&phone_id()).ringer.unwrap().shown;
+
     assert_eq!(ds.cycle_ringer_mode(&phone_id()), ControlOutcome::Sent { command_type: 3, value: 1 });
-    sw.phone_publishes(8, "m-1", cdeh(1, 0)).await;
     tokio::time::sleep(Duration::from_secs(21)).await;
-    sw.phone_publishes(8, "m-2", cdeh(1, 1)).await;
-    sw.phone_publishes(8, "m-3", cdeh(1, 0)).await;
+    assert_eq!(shown(), RingerShown::Mode(2), "reverted");
+    sw.phone_publishes(8, "m-1", cdeh(1, 0)).await;
+    settle().await;
+    assert_eq!(shown(), RingerShown::Mode(0));
 
     assert_eq!(ds.cycle_ringer_mode(&phone_id()), ControlOutcome::Sent { command_type: 3, value: 2 });
     settle().await;
@@ -278,19 +282,21 @@ async fn the_rule_disabled_prompt_reads_the_selected_rule_flag() {
     assert_eq!(commands, vec![(Some(9), Some(0)), (Some(2), Some(2))]);
 }
 
-/// A reverted turn-off over a selected DND that is already `1` (CDEH reported it while the change
-/// was pending, which does not stop the timer) raises no failure prompt.
+/// The selected phone's push reporting DND off confirms a pending turn-off: no revert, no failure
+/// prompt.
 #[tokio::test(start_paused = true)]
-async fn no_failure_prompt_when_the_selected_dnd_is_off_at_the_revert() {
+async fn a_push_of_the_selected_phone_confirms_a_pending_dnd_turn_off() {
     let (sw, ds) = cdeh_only(3, 2).await;
     let mut events = ds.subscribe();
 
     assert_eq!(ds.toggle_do_not_disturb(&phone_id()), ControlOutcome::Sent { command_type: 2, value: 1 });
-    sw.phone_publishes(8, "m-1", cdeh(1, 2)).await;
     assert_eq!(ds.status(&phone_id()).do_not_disturb.unwrap().shown, DndShown::TurningOff);
+    sw.phone_publishes(8, "m-1", cdeh(1, 2)).await;
+    settle().await;
+    assert_eq!(ds.status(&phone_id()).do_not_disturb.unwrap().shown, DndShown::Status { status: 1, on: false });
 
     tokio::time::sleep(Duration::from_millis(5_100)).await;
-    assert_eq!(ds.status(&phone_id()).do_not_disturb.unwrap().shown, DndShown::Status { status: 3, on: true });
+    assert_eq!(ds.status(&phone_id()).do_not_disturb.unwrap().shown, DndShown::Status { status: 1, on: false });
     assert!(
         !StatusWorld::events(&mut events)
             .contains(&DeviceStatusEvent::PromptRequested { phone: phone_id(), prompt: Prompt::DndTurnOffFailed })
@@ -352,7 +358,7 @@ async fn cellular_bars_take_their_maximum_from_the_levels_model() {
 // Low battery from CDEH; re-reads of pending controls
 // ------------------------------------------------------------------------------------------------
 
-/// The low-battery rule runs on the battery the precedence rule selects, here a tag-8 push.
+/// The low-battery rule runs on the battery the precedence rule selects, here from a tag-8 push.
 #[tokio::test(start_paused = true)]
 async fn a_low_battery_pushed_over_cdeh_posts_the_notification() {
     let sw = StatusWorld::new(phone_item());
@@ -403,4 +409,124 @@ async fn permission_and_disabled_changes_end_pending_controls() {
     tokio::time::sleep(Duration::from_secs(21)).await;
     assert_eq!(ringer(), RingerShown::Mode(2));
     assert_eq!(dnd(), DndShown::Status { status: 2, on: true });
+}
+
+// ------------------------------------------------------------------------------------------------
+// Phone Link's reading of the push
+// ------------------------------------------------------------------------------------------------
+
+/// An `OK` push with `info` from the selected phone writes the Phone Link model as an item with the
+/// same keys would — every value Phone Link reads, a missing field as its proto3 default, the DND
+/// rule flag only when present — and adds the capability bits of the indicators it fills. A push
+/// without `info`, not `OK` or undecodable leaves the Phone Link model alone.
+#[tokio::test(start_paused = true)]
+async fn a_push_of_the_selected_phone_writes_the_phone_link_model() {
+    let sw = StatusWorld::new(phone_item());
+    let ds = sw.install();
+    sw.w.connect_phone().await;
+    settle().await;
+    sw.app.update_phone_record(|r| r.status_capabilities = 0x2);
+    settle().await;
+
+    sw.phone_publishes(8, "m-1", PAGE_STATUS_VECTOR.to_vec()).await;
+    let record = sw.app.phone_record().unwrap();
+    let expected = StatusKeys {
+        battery_percent: Some(57),
+        battery_charging: Some(true),
+        battery_power_save: Some(false),
+        bluetooth_state: Some(12),
+        do_not_disturb_status: Some(1),
+        network_operator: Some(String::new()),
+        network_signal_strength: Some(4),
+        network_signal_strength_max: Some(5),
+        mobile_data_status: Some(2),
+        sync_over_metered_connection: Some(false),
+        ringer_mode: Some(2),
+        wifi_signal_level: Some(3),
+        wifi_state: Some(true),
+        airplane_mode: Some(false),
+        changes: record.status_keys.changes,
+        ..Default::default()
+    };
+    assert_eq!(record.status_keys, expected);
+    assert_eq!(record.status_capabilities, 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x400);
+    assert!(ds.cdeh_status(&phone_id()).is_some(), "the CDEH model too");
+
+    let rule = |enabled: Option<bool>, operator: &str| {
+        status_message(
+            OK,
+            Some(PbDeviceStatus {
+                do_not_disturb_rule_enabled: enabled,
+                network_operator: operator.into(),
+                battery_percent: 40,
+                ..Default::default()
+            }),
+        )
+    };
+    sw.phone_publishes(8, "m-2", rule(Some(false), "Carrier")).await;
+    let keys = sw.app.phone_record().unwrap().status_keys;
+    assert_eq!(keys.do_not_disturb_rule_enabled, Some(false));
+    assert_eq!(keys.network_operator.as_deref(), Some("Carrier"));
+    assert_eq!((keys.battery_percent, keys.battery_charging, keys.wifi_state), (Some(40), Some(false), Some(false)));
+
+    sw.phone_publishes(8, "m-3", rule(None, "Carrier")).await;
+    assert_eq!(sw.app.phone_record().unwrap().status_keys.do_not_disturb_rule_enabled, Some(false), "kept");
+
+    let before = sw.app.phone_record().unwrap().status_keys;
+    sw.phone_publishes(8, "m-4", status_message(OK, None)).await;
+    sw.phone_publishes(
+        8,
+        "m-5",
+        status_message(
+            DeviceStatusResponseStatus::UnknownError as i32,
+            Some(PbDeviceStatus { battery_percent: 10, ..Default::default() }),
+        ),
+    )
+    .await;
+    sw.phone_publishes(8, "m-6", vec![0xFF, 0xFF]).await;
+    assert_eq!(sw.app.phone_record().unwrap().status_keys, before);
+}
+
+/// A push of a phone that is not the selected one writes only its CDEH model.
+#[tokio::test(start_paused = true)]
+async fn a_push_of_another_phone_leaves_the_phone_link_model() {
+    let sw = StatusWorld::new(phone_item());
+    let ds = sw.install();
+    sw.w.connect_phone().await;
+    settle().await;
+
+    let other = DcgClient::new("phone-33333333", phone_id().env);
+    let mut other_item = phone_item();
+    other_item.id = other.id.clone();
+    sw.app.set_phone(other, &other_item).unwrap();
+    settle().await;
+
+    sw.phone_publishes(8, "m-1", PAGE_STATUS_VECTOR.to_vec()).await;
+    assert_eq!(sw.app.phone_record().unwrap().status_keys, StatusKeys::default());
+    assert!(ds.cdeh_status(&phone_id()).is_some());
+
+    sw.app.set_phone(phone_id(), &phone_item()).unwrap();
+    assert_eq!(sw.app.phone_record().unwrap().status_keys, StatusKeys::default());
+}
+
+/// The push writes the sync-over-mobile-data setting like any other writer, so its turning from
+/// off to on sends a `connect`.
+#[tokio::test(start_paused = true)]
+async fn a_push_turning_sync_over_mobile_data_on_sends_a_connect() {
+    let sw = StatusWorld::new(phone_item());
+    let _ds = sw.install();
+    sw.w.connect_phone().await;
+    settle().await;
+    let connects = || sw.phone_app.received_on("/connect/v1").len();
+    assert_eq!(connects(), 1);
+
+    let metered =
+        |on: bool| status_message(OK, Some(PbDeviceStatus { sync_over_metered_connection: on, ..Default::default() }));
+    sw.phone_publishes(8, "m-1", metered(false)).await;
+    settle().await;
+    assert_eq!(connects(), 1, "unknown → off sends nothing");
+
+    sw.phone_publishes(8, "m-2", metered(true)).await;
+    settle().await;
+    assert_eq!(connects(), 2);
 }

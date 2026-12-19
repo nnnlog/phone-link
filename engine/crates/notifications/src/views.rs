@@ -35,6 +35,11 @@ pub struct NotificationsStatus {
     /// The first setup stage applies: Link to Windows on the phone needs the post-notification
     /// permission ([`post_notification_needed`]).
     pub post_notification_needed: bool,
+    /// Quiet by default (a remote flag) is on: apps without a setting of their own follow
+    /// [`Self::default_preference`], and the preferences dialog applies.
+    pub quiet_by_default: bool,
+    /// The default the user chose in the preferences dialog; All until then.
+    pub default_preference: AppFlags,
 }
 
 /// One item of the notification list.

@@ -2585,6 +2585,16 @@
         }
       }
     },
+    "Couldn't Change the Default for Apps" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱 기본값을 변경하지 못했어요"
+          }
+        }
+      }
+    },
     "Couldn't Change the Folder" : {
       "localizations" : {
         "ko" : {
@@ -3365,6 +3375,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "거절됨"
+          }
+        }
+      }
+    },
+    "Default for Apps" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱 기본값"
           }
         }
       }
@@ -5243,16 +5263,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "새 메시지가 있으면 알림"
-          }
-        }
-      }
-    },
-    "Notify me about new photos" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "새 사진이 있으면 알림"
           }
         }
       }
@@ -7699,6 +7709,16 @@
         }
       }
     },
+    "Some apps' settings didn't reach your phone." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "일부 앱의 설정이 휴대폰에 전달되지 않았어요."
+          }
+        }
+      }
+    },
     "Someone" : {
       "localizations" : {
         "ko" : {
@@ -7857,6 +7877,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "먼저 휴대폰에서 무선 DeX를 중지해 주세요."
+          }
+        }
+      }
+    },
+    "Streaming Paused" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스트리밍이 일시 정지됐어요"
+          }
+        }
+      }
+    },
+    "Streaming pauses when this Mac is inactive to help protect your mobile device." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모바일 장치를 보호하기 위해 이 Mac을 사용하지 않는 동안에는 스트리밍이 일시 정지돼요."
           }
         }
       }
@@ -9388,6 +9428,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@에서 Windows와 연결을 업데이트한 다음 다시 연결해 주세요."
+          }
+        }
+      }
+    },
+    "Update Link to Windows on your phone, then reconnect." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "휴대폰에서 Windows와 연결을 업데이트한 다음 다시 연결해 주세요."
           }
         }
       }

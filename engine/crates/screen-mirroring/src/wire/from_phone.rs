@@ -187,6 +187,77 @@ pub fn parse_locked_state(bytes: &[u8]) -> Result<LockedState, ParseError> {
     })
 }
 
+/// `defaultVirtualDisplaySize`: the phone's answer to a `config` that carried a `transactionId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultVirtualDisplaySize {
+    pub transaction_id: String,
+    /// The free-form state the phone applied; `None` when the key is absent.
+    pub free_form_enabled: Option<bool>,
+    pub width: i32,
+    pub height: i32,
+    pub dpi: i32,
+    pub host_display_width: i32,
+    pub host_display_height: i32,
+    pub host_display_ppi: i32,
+}
+
+/// `transactionId` must be a non-empty string and `freeFormEnabled`, when present, a boolean. A
+/// missing number reads 0; a number is truncated toward zero and saturated to `Int32`.
+pub fn parse_default_virtual_display_size(bytes: &[u8]) -> Result<DefaultVirtualDisplaySize, ParseError> {
+    let b = Body::parse(bytes)?;
+    let transaction_id = b.str("transactionId")?;
+    if transaction_id.is_empty() {
+        return Err(ParseError::Missing("transactionId"));
+    }
+    let free_form_enabled = match b.raw("freeFormEnabled") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or(ParseError::Missing("freeFormEnabled"))?),
+    };
+    Ok(DefaultVirtualDisplaySize {
+        transaction_id,
+        free_form_enabled,
+        width: int32_or_zero(&b, "width")?,
+        height: int32_or_zero(&b, "height")?,
+        dpi: int32_or_zero(&b, "dpi")?,
+        host_display_width: int32_or_zero(&b, "hostDisplayWidth")?,
+        host_display_height: int32_or_zero(&b, "hostDisplayHeight")?,
+        host_display_ppi: int32_or_zero(&b, "hostDisplayPpi")?,
+    })
+}
+
+fn int32_or_zero(b: &Body, k: &'static str) -> Result<i32, ParseError> {
+    match b.raw(k) {
+        None => Ok(0),
+        // A fractional value keeps its integer part; one out of range takes the nearest bound.
+        Some(v) => v.as_f64().map(|d| d as i32).ok_or(ParseError::Missing(k)),
+    }
+}
+
+/// `defaultAppVideoSize`: the size an app window takes in the Compact layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppVideoSize {
+    pub width: i32,
+    pub height: i32,
+    pub dpi: i32,
+}
+
+/// `compactLayoutSize` must be an object whose `width`, `height` and `dpi` are numbers within
+/// `Int32` (truncated toward zero) and all greater than 0.
+pub fn parse_default_app_video_size(bytes: &[u8]) -> Result<AppVideoSize, ParseError> {
+    const KEY: &str = "compactLayoutSize";
+    let b = Body::parse(bytes)?;
+    let size = b.raw(KEY).and_then(Value::as_object).ok_or(ParseError::Missing(KEY))?;
+    let int = |k: &'static str| {
+        size.get(k)
+            .and_then(Value::as_f64)
+            .filter(|d| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(d))
+            .map(|d| d as i32)
+            .filter(|v| *v > 0)
+            .ok_or(ParseError::Missing(k))
+    };
+    Ok(AppVideoSize { width: int("width")?, height: int("height")?, dpi: int("dpi")? })
+}
+
 /// `launchNotificationResult`: `launchResult`, and `transactionId` or `key`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationResult {

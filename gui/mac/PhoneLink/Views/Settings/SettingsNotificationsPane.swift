@@ -24,6 +24,9 @@ struct SettingsNotificationsPane: View {
                 // Per-app settings apply only while the phone reports its apps.
                 if state.appListSupported {
                     Section {
+                        if model.defaultChoice != nil {
+                            DefaultRow()
+                        }
                         ForEach(model.notificationApps) { app in
                             AppRow(app: app)
                         }
@@ -68,6 +71,30 @@ struct SettingsNotificationsPane: View {
         .onDisappear { model.setNotificationsPaneVisible(false) }
         // Again once the engine starts while the pane is open.
         .task(id: model.isAvailable) { await model.notificationsPaneAppeared() }
+    }
+}
+
+/// The default's pop-up: how notifications reach this Mac from apps without a choice of their own.
+private struct DefaultRow: View {
+    @Environment(SettingsModel.self) private var model
+
+    var body: some View {
+        Picker("Default for Apps", selection: choice) {
+            ForEach(SettingsModel.defaultChoices, id: \.self) { choice in
+                Text(choice.title).tag(choice)
+            }
+        }
+        .pickerStyle(.menu)
+        .disabled(model.defaultPending)
+    }
+
+    private var choice: Binding<SettingsNotificationChoice> {
+        Binding(
+            get: { model.defaultChoice ?? .bannersAndList },
+            set: { choice in
+                Task { await model.setDefaultChoice(choice) }
+            }
+        )
     }
 }
 

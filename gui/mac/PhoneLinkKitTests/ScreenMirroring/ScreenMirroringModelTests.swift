@@ -56,6 +56,13 @@ struct ScreenMirroringModelTests {
         #expect(model.sessions.map(\.id) == ["s2"])
     }
 
+    @Test func aPowerSourceChangeAsksForAnIdleCheck() {
+        let api = FakeScreenMirroring()
+        let model = model(api, windows: MirrorWindowLog())
+        model.idleInputsChanged()
+        #expect(api.calls == ["idle inputs changed"])
+    }
+
     @Test func aLaunchThePhoneAskedForShowsTheMainWindowOrItsApps() {
         let hub = EngineEventHub()
         let windows = MirrorWindowLog()
@@ -271,6 +278,14 @@ struct ScreenMirroringModelTests {
             return
         }
         #expect(relaunch == [MirrorOverlayButton("Open Again", .reopen)], "power saving launches again")
+
+        view.error = MirrorError(code: 89, kind: .streamingPaused, action: .connect)
+        guard case let .message(_, pausedTitle, _, resume) = model.overlay(for: view) else {
+            Issue.record("an error shows a message")
+            return
+        }
+        #expect(pausedTitle == "Streaming Paused")
+        #expect(resume == [MirrorOverlayButton("Resume", .retry)], "Resume connects again")
 
         view.state = .restart
         view.restartLayoutSwitch = true
@@ -610,6 +625,7 @@ private final class FakeScreenMirroring: ScreenMirroringApiProtocol, @unchecked 
 
     func answerMoveToVirtualDisplay(sessionId: String, accept: Bool, doNotAsk: Bool) throws {}
     func audioOutputChanged() throws {}
+    func idleInputsChanged() throws { try record("idle inputs changed") }
     func confirmLayoutSwitch(sessionId: String, doNotAsk: Bool) throws {}
     func continueTrueTouch(sessionId: String) throws { try record("continue \(sessionId)") }
     func continueWithoutAudio(sessionId: String) throws {}

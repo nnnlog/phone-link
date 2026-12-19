@@ -97,6 +97,9 @@ impl Harness {
         config.endpoints.dogfood_base = format!("{}df/", dcg.base);
         config.endpoints.discovery_base = dcg.base.clone();
         config.auth.rest = single_attempt_policy();
+        // The engine's start fetches the remote configuration; nothing answers here.
+        config.remote_config.endpoint = crate::support::remote_config_world::CLOSED_ENDPOINT.into();
+        config.remote_config.self_hosted_endpoint = crate::support::remote_config_world::CLOSED_ENDPOINT.into();
 
         let store = Arc::new(MemoryStore::new());
         // The machine is already registered: a device credential and ticket are present, as after a

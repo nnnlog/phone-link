@@ -6,7 +6,8 @@ import SwiftUI
 
 /// The mirroring windows: one per session the engine opened, each attached to the presenter as the
 /// session's video sink, reporting its focus and its closing, titled and shaped after its session.
-/// Each window keeps its frame for its app's layout when the app quits.
+/// Each window keeps its frame for its app's layout when the app quits, and is placed again when the
+/// screens change.
 @MainActor
 final class MirrorWindows {
     private let model: ScreenMirroringModel
@@ -14,6 +15,7 @@ final class MirrorWindows {
     private let content: (MirrorWindowView) -> AnyView
     private var controllers: [String: MirrorWindowController] = [:]
     private var terminating: NSObjectProtocol?
+    private var screensChanging: NSObjectProtocol?
 
     init(model: ScreenMirroringModel, presenter: MirrorPresenterAdapter, content: @escaping (MirrorWindowView) -> AnyView) {
         self.model = model
@@ -34,6 +36,20 @@ final class MirrorWindows {
                 guard let self else { return }
                 for controller in self.controllers.values {
                     controller.saveFrame()
+                }
+            }
+        }
+
+        // A display added or removed, or a display's resolution, arrangement or scale changed.
+        screensChanging = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for controller in self.controllers.values {
+                    controller.screensChanged()
                 }
             }
         }
@@ -86,9 +102,10 @@ final class MirrorWindows {
 ///
 /// It opens in the frame its app's window last had in the app's last layout, as kept, when that
 /// overlaps a screen; else as a new window. Either way it then steps away from another mirroring window
-/// at its place, and reshapes for the video's aspect once that is known. Its frame is kept for the
-/// layout it shows when it closes, when the user ends moving or resizing it, when the user switches its
-/// layout, and when the app quits.
+/// at its place, and reshapes for the video's aspect once that is known. When the screens change it
+/// takes a new window's place on its screen again. Its frame is kept for the layout it shows when it
+/// closes, when the user ends moving or resizing it, when the user switches its layout, and when the
+/// app quits.
 @MainActor
 final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     let sessionId: String
@@ -325,6 +342,26 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         applyNavigationBar()
+    }
+
+    /// The screens changed: a window in its normal state (not in the Dock, zoomed or in full screen)
+    /// that the user is not moving or resizing takes a new window's frame on its screen for the turned
+    /// video's aspect (the phone's screen size before one is known, else the one it has), without
+    /// stepping away from another window. The frame it returns to on a reshape and the kept frames stay
+    /// as they are, and nothing is kept.
+    func screensChanged() {
+        guard let window,
+              !window.isMiniaturized, !window.isZoomed, !window.styleMask.contains(.fullScreen),
+              !window.inLiveResize, !(userMoving && NSEvent.pressedMouseButtons != 0)
+        else { return }
+
+        let shown = model.session(sessionId).flatMap { MirrorDisplay($0).shownSize }
+        let target = shown.map { $0.width / $0.height } ?? aspect
+        // The navigation bar counts once the window's height has taken it in.
+        let nonClient = nonClient(of: window, bar: navigationBarApplied)
+        setFrame(MirrorWindowSizing.defaultPlacement(aspect: target, visible: visibleArea(of: window), nonClient: nonClient))
+        aspect = target
+        constrain(window)
     }
 
     /// The title bar and toolbar changed height. A new window that still has the frame it was placed

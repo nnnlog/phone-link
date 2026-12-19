@@ -16,6 +16,7 @@ use phonelink_engine::app::{
     ConnectProvider, ConnectSendResult, ConnectTrigger, LocalGate,
 };
 use phonelink_engine::codec::valueset::{Value, ValueSet};
+use phonelink_engine::flags::testing::serve;
 use phonelink_engine::seams::{ConnectionFailure, SessionEvent, StartPolicy};
 use phonelink_engine::types::{DcgClient, Environment, MessageType, WakeStatus};
 
@@ -90,11 +91,11 @@ async fn connect_message_matches_the_derived_example() {
         }},
         "attributes": {"Object": {
             "flightRing": {"String": "Public"},
-            "appVersion": {"String": "1.26101.119.0"},
+            "appVersion": {"String": "1.26102.185.0"},
             "displayName": {"String": "test-mac"}
         }},
         "displayName": {"String": "test-mac"},
-        "appVersion": {"String": "1.26101.119.0"},
+        "appVersion": {"String": "1.26102.185.0"},
         "installationId": {"String": installation_id},
         "contractVersion": {"Double": 3.99}
     });
@@ -543,6 +544,18 @@ async fn a_connect_ending_without_a_connection_ends_the_background_connect_and_f
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_connect_carries_the_served_presence_and_metadata_flags() {
+    let h = Harness::new();
+    serve(h.app.flags(), [("YPPPresenceFlow", json!(true)), ("SyncSkipMetadataForAuto", json!(true))]);
+    sent(h.app.send_connect(ConnectKind::Background, "Test").await);
+
+    let vs = payload(&h.messenger.requests_on("/connect/v1")[0]);
+    let configuration = vs.object("configuration").unwrap();
+    assert_eq!(configuration.get("yppPresenceFlowConfig"), Some(&Value::Bool(true)));
+    assert_eq!(configuration.get("SyncSkipMetadataForAuto"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_platform_connect_carries_the_connect_requests_trace_context() {
     let h = Harness::new();
     h.sessions.set_connected(false);
@@ -593,6 +606,25 @@ async fn became_connected_connects_once_more_than_60_whole_seconds_after_the_las
     h.app.start().unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(h.messenger.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_became_connected_cooldown_is_the_served_one() {
+    let h = Harness::new();
+    serve(h.app.flags(), [("ConnectRequestOnYppConnectCoolOff", json!(5))]);
+    h.app.start().unwrap();
+    h.messenger.wait_requests(1).await;
+    h.sessions.send_event(SessionEvent::Connected(phone()));
+    h.messenger.wait_requests(2).await;
+
+    // Exactly 5 whole seconds later: nothing; 6: allowed again.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    h.sessions.send_event(SessionEvent::Connected(phone()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.messenger.requests().len(), 2);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    h.sessions.send_event(SessionEvent::Connected(phone()));
+    h.messenger.wait_requests(3).await;
 }
 
 #[tokio::test(start_paused = true)]

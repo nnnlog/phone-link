@@ -49,6 +49,8 @@ impl Inner {
             st.setup_cancel_code
         };
 
+        // `remote` closed.
+        out.idle_check = true;
         self.reset_signals(cancel_code);
         for w in [workflow::REMOTE, workflow::AUDIO, workflow::PERMISSION, workflow::NEARBY, workflow::EARLY_LAUNCH] {
             self.links.stop(w);
@@ -90,6 +92,7 @@ impl Inner {
     /// A phone command without fan-out (a release reports its own error to the windows).
     pub(super) fn apply_phone_quiet(&self, st: &mut State, command: PhoneCommand, out: &mut Out) {
         if let Some(next) = phone_next(st.phone, command) {
+            out.idle_check |= next != st.phone;
             st.phone = next;
             st.phone_epoch += 1;
             st.nearby = None;
@@ -99,6 +102,7 @@ impl Inner {
 
     pub(super) fn drop_channels(&self, st: &mut State) {
         st.orchestrator = None;
+        st.configuring = None;
         st.early = None;
         st.permission = None;
         st.nearby_channel = None;
@@ -134,6 +138,8 @@ impl Inner {
             st.setup_cancel_code
         };
 
+        // `remote` closed.
+        out.idle_check = true;
         self.reset_signals(cancel_code);
         for w in [workflow::REMOTE, workflow::AUDIO, workflow::PERMISSION, workflow::NEARBY, workflow::EARLY_LAUNCH] {
             self.links.stop(w);
@@ -141,14 +147,19 @@ impl Inner {
         self.flush(out);
     }
 
+    /// Window `id` is shown: it can present video, and a window the phone's Back left behind may close.
     pub(in super::super) fn window_ready(&self, id: &str) -> Result<(), MirroringError> {
-        let notify = {
+        let (notify, takeover) = {
             let mut st = self.state.lock_or_panic();
             let s = st.sessions.get_mut(id).ok_or_else(|| MirroringError::UnknownSession(id.to_string()))?;
             s.window_ready = true;
-            s.window_ready_notify.clone()
+            (s.window_ready_notify.clone(), (!s.pc_initiated).then(|| s.package.clone()))
         };
+
         notify.notify_waiters();
+        if let Some(package) = takeover {
+            self.close_back_takeover(&package);
+        }
         Ok(())
     }
 
@@ -260,6 +271,9 @@ impl Inner {
                 }
             } else {
                 s.true_touch = TrueTouchBypass::Unavailable;
+            }
+            if !s.begin_relaunch() {
+                return Ok(());
             }
 
             s.pc_initiated = true;

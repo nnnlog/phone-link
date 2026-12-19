@@ -1,5 +1,5 @@
 //! Every integration test in one test binary: the tests are grouped by layer (`app`, `auth`, `relay`,
-//! `dcg`, `platform`, `nano`, `features/<feature>`, `engine`, `api`, `e2e`), and the fakes and fixtures
+//! `dcg`, `platform`, `nano`, `remote_config`, `features/<feature>`, `engine`, `api`, `e2e`), and the fakes and fixtures
 //! they share are `support`'s modules, declared once for all of them. One binary links the crate and its dependencies
 //! once, where a binary per file linked them once per file. Run one file's tests with
 //! `cargo test --test engine <layer>::<file>::`.
@@ -22,3 +22,4 @@ mod features;
 mod nano;
 mod platform;
 mod relay;
+mod remote_config;
