@@ -3,9 +3,12 @@
 //! What differs from RFC 7714 and the wire depends on: a 14-byte master salt; the IV built from the
 //! session salt's bytes 2–13; one master key and salt for both directions; a sender-owned 48-bit packet
 //! index starting at 0 whose low 16 bits are the wire `SEQ`; and the upper layer's 16-bit sequence
-//! number carried as a 2-byte little-endian trailer inside the ciphertext. Because both directions
-//! share key, salt and starting index and the SSRC carries no direction bit, the two directions can
-//! produce identical GCM nonces; the phone decrypts only this construction, so it is kept.
+//! number carried as a 2-byte little-endian trailer inside the ciphertext.
+//!
+//! Because both directions share the master key, salt and starting index, the PC sets a direction
+//! bit in the upper half of the RTP SSRC. The channel mux uses only the lower 16 bits of the SSRC as
+//! the channel id, while the GCM nonce covers the full 32-bit SSRC, so the two directions never
+//! produce the same nonce. Phone-to-PC packets leave that bit clear.
 
 use aes::cipher::{BlockEncrypt, KeyInit as _, generic_array::GenericArray};
 use aes_gcm::aead::AeadInOut;
@@ -20,6 +23,8 @@ pub const TAG_LEN: usize = 16;
 pub const OVERHEAD: usize = RTP_HEADER_LEN + TRAILER_LEN + TAG_LEN;
 const REPLAY_WINDOW: u64 = 64;
 const INDEX_MASK: u64 = (1 << 48) - 1;
+/// Marks PC-to-phone packets in the upper half of the SSRC, which the channel mux ignores.
+const PC_SSRC_DIRECTION_BIT: u32 = 1 << 16;
 
 /// SRTP key-derivation labels.
 mod label {
@@ -83,6 +88,8 @@ pub enum SrtpError {
 pub struct SrtpSession {
     cipher: Aes128Gcm,
     salt: [u8; MASTER_SALT_LEN],
+    /// The SSRC bit(s) this side sets on sent packets: the PC direction bit, or 0 for the phone.
+    send_ssrc: u32,
     send_index: u64,
     highest: Option<u64>,
     /// Bit `i` set = index `highest − i` received.
@@ -90,12 +97,24 @@ pub struct SrtpSession {
 }
 
 impl SrtpSession {
+    /// The PC side, whose sent packets set the direction bit.
     pub fn new(master: &MasterKey) -> Self {
+        Self::with_send_ssrc(master, PC_SSRC_DIRECTION_BIT)
+    }
+
+    /// The phone side for tests: it leaves the direction bit clear.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_phone(master: &MasterKey) -> Self {
+        Self::with_send_ssrc(master, 0)
+    }
+
+    fn with_send_ssrc(master: &MasterKey, send_ssrc: u32) -> Self {
         let key = derive(master, label::ENCRYPTION, 16);
         let salt = derive(master, label::SALT, MASTER_SALT_LEN);
         Self {
             cipher: Aes128Gcm::new_from_slice(&key).expect("16-byte key"),
             salt: salt.try_into().expect("14 bytes"),
+            send_ssrc,
             send_index: 0,
             highest: None,
             window: 0,
@@ -114,8 +133,10 @@ impl SrtpSession {
         x
     }
 
-    /// Protects `packet` with the next send index.
+    /// Protects `packet` with the next send index, adding this side's SSRC direction bit.
     pub fn protect(&mut self, packet: &RtpPacket) -> Vec<u8> {
+        debug_assert_eq!(packet.ssrc & !u32::from(u16::MAX), 0, "a Nano SSRC is a 16-bit channel id");
+        let ssrc = packet.ssrc | self.send_ssrc;
         let index = self.send_index;
         self.send_index = (self.send_index + 1) & INDEX_MASK;
 
@@ -124,11 +145,11 @@ impl SrtpSession {
         out.push((packet.marker as u8) << 7 | (packet.payload_type & 0x7F));
         out.extend_from_slice(&(index as u16).to_be_bytes());
         out.extend_from_slice(&packet.timestamp.to_be_bytes());
-        out.extend_from_slice(&packet.ssrc.to_be_bytes());
+        out.extend_from_slice(&ssrc.to_be_bytes());
         out.extend_from_slice(&packet.payload);
         out.extend_from_slice(&packet.sequence.to_le_bytes());
 
-        let nonce = self.nonce(packet.ssrc, index);
+        let nonce = self.nonce(ssrc, index);
         let (header, body) = out.split_at_mut(RTP_HEADER_LEN);
         let tag = self
             .cipher
