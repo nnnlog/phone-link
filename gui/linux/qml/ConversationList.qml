@@ -17,6 +17,29 @@ Rectangle {
     // Hide and Show Conversation, undone with Ctrl+Z and done again with Ctrl+Shift+Z.
     property var undoStack: []
     property var redoStack: []
+    property int deleteThreadId: -1
+    property bool selecting: false
+    property var selectedThreadIds: []
+    property string selectionPhoneId: ""
+    property string deletePhoneId: ""
+    readonly property string currentPhoneId: {
+        let phones = []
+        try {
+            phones = JSON.parse(EngineBridge.phonesJson || "[]")
+        } catch (e) {
+            return ""
+        }
+        const current = phones.find(p => p.selected === true || p.inUse === true)
+        return current ? String(current.id) : ""
+    }
+
+    onCurrentPhoneIdChanged: {
+        cancelSelection()
+        deleteThreadId = -1
+        deletePhoneId = ""
+        deleteConfirmation.close()
+        deleteSelectedConfirmation.close()
+    }
 
     function reload() {
         list = JSON.parse(EngineBridge.query("messages.list", ""))
@@ -54,6 +77,47 @@ Rectangle {
     function newMessage() {
         if (!gated)
             EngineBridge.perform("messages.newMessage", "")
+    }
+
+    function toggleSelecting() {
+        if (selecting) {
+            cancelSelection()
+        } else {
+            selecting = true
+            selectionPhoneId = currentPhoneId
+            selectedThreadIds = []
+        }
+    }
+
+    function cancelSelection() {
+        selecting = false
+        selectionPhoneId = ""
+        selectedThreadIds = []
+    }
+
+    function isSelected(threadId) {
+        return selectedThreadIds.indexOf(threadId) >= 0
+    }
+
+    function toggleSelected(threadId) {
+        const ids = selectedThreadIds.slice()
+        const at = ids.indexOf(threadId)
+        if (at >= 0)
+            ids.splice(at, 1)
+        else
+            ids.push(threadId)
+        selectedThreadIds = ids
+    }
+
+    function selectAllConversations() {
+        if (list === null)
+            return
+        const ids = list.conversations.map(c => c.threadId)
+        list.hidden.forEach(c => {
+            if (!ids.includes(c.threadId))
+                ids.push(c.threadId)
+        })
+        selectedThreadIds = ids
     }
 
     function setHidden(threadId, hidden, undoing) {
@@ -139,10 +203,57 @@ Rectangle {
             }
 
             IconButton {
+                visible: column.status === "conversations"
+                iconName: column.selecting ? "close" : "checkmark"
+                label: column.selecting ? L10n.t("Cancel Selection") : L10n.t("Select Conversations")
+                active: column.selecting
+                enabled: column.list !== null
+                    && (column.list.conversations.length + column.list.hidden.length) > 0
+                onClicked: column.toggleSelecting()
+            }
+
+            IconButton {
                 iconName: "compose"
                 label: L10n.t("New Message")
-                enabled: !column.gated
+                enabled: !column.gated && !column.selecting
                 onClicked: column.newMessage()
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: 10
+            Layout.rightMargin: 10
+            Layout.bottomMargin: 6
+            visible: column.selecting
+            implicitHeight: 40
+            radius: Theme.moduleRadius
+            color: Theme.selection
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 6
+
+                Text {
+                    Layout.fillWidth: true
+                    text: L10n.f("%@ selected", [String(column.selectedThreadIds.length)])
+                    color: Theme.text
+                    font.pixelSize: Theme.bodySize
+                    elide: Text.ElideRight
+                }
+
+                PillButton {
+                    text: L10n.t("Select All")
+                    onClicked: column.selectAllConversations()
+                }
+
+                PillButton {
+                    text: L10n.t("Delete...")
+                    destructive: true
+                    enabled: column.selectedThreadIds.length > 0
+                    onClicked: deleteSelectedConfirmation.open()
+                }
             }
         }
 
@@ -294,8 +405,18 @@ Rectangle {
                             unread: entry.modelData.unread
                             muted: entry.modelData.muted
                             selected: column.list !== null && column.list.selection === entry.modelData.key
-                            onClicked: column.select({ kind: "conversation", threadId: entry.modelData.threadId })
-                            onMenuRequested: (x, y) => conversationMenu.popup(x, y)
+                            selecting: column.selecting
+                            marked: column.isSelected(entry.modelData.threadId)
+                            onClicked: {
+                                if (column.selecting)
+                                    column.toggleSelected(entry.modelData.threadId)
+                                else
+                                    column.select({ kind: "conversation", threadId: entry.modelData.threadId })
+                            }
+                            onMenuRequested: (x, y) => {
+                                if (!column.selecting)
+                                    conversationMenu.popup(x, y)
+                            }
 
                             leading: MessagesAvatar {
                                 group: entry.modelData.group
@@ -318,6 +439,17 @@ Rectangle {
                                 MenuItem {
                                     text: entry.modelData.hidden ? L10n.t("Show Conversation") : L10n.t("Hide Conversation")
                                     onTriggered: column.setHidden(entry.modelData.threadId, !entry.modelData.hidden)
+                                }
+
+                                MenuSeparator {}
+
+                                MenuItem {
+                                    text: L10n.t("Delete Conversation...")
+                                    onTriggered: {
+                                        column.deleteThreadId = entry.modelData.threadId
+                                        column.deletePhoneId = column.currentPhoneId
+                                        deleteConfirmation.open()
+                                    }
                                 }
                             }
                         }
@@ -399,5 +531,35 @@ Rectangle {
         acceptText: L10n.t("Delete")
         destructive: true
         onAccepted: EngineBridge.perform("messages.discardNewMessage", "")
+    }
+
+    MessageDialog {
+        id: deleteConfirmation
+        heading: L10n.t("Delete Conversation?")
+        message: L10n.t("This deletes the conversation from Phone Link on this computer. Messages stay on your phone.")
+        acceptText: L10n.t("Delete")
+        destructive: true
+        onAccepted: {
+            if (column.deleteThreadId >= 0 && column.deletePhoneId === column.currentPhoneId)
+                EngineBridge.perform("messages.deleteConversation", String(column.deleteThreadId))
+            column.deleteThreadId = -1
+            column.deletePhoneId = ""
+        }
+    }
+
+    MessageDialog {
+        id: deleteSelectedConfirmation
+        heading: L10n.t("Delete Selected Conversations?")
+        message: L10n.f("This deletes %@ conversations from Phone Link on this computer. Messages stay on your phone.",
+                        [String(column.selectedThreadIds.length)])
+        acceptText: L10n.t("Delete")
+        destructive: true
+        onAccepted: {
+            const ids = column.selectedThreadIds.slice()
+            const phoneId = column.selectionPhoneId
+            column.cancelSelection()
+            if (ids.length > 0 && phoneId === column.currentPhoneId)
+                EngineBridge.perform("messages.deleteConversations", JSON.stringify(ids))
+        }
     }
 }

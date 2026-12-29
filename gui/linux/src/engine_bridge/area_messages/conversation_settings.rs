@@ -46,6 +46,38 @@ impl EngineBridge {
         }
     }
 
+    /// Deletes a conversation from this computer only.
+    pub(super) fn delete_conversation(mut self: Pin<&mut Self>, engine: Arc<Engine>, thread_id: i64) {
+        match engine.messaging().delete_conversation(thread_id) {
+            Ok(()) => {
+                if self.areas.messages.selection() == Some(thread_id) {
+                    self.as_mut().set_detail(None);
+                }
+                self.as_mut().reload_state();
+                self.as_mut().reload_snapshot();
+            }
+            Err(e) => self.as_mut().show_failure(Failure::feature("Conversation Not Deleted", &e)),
+        }
+    }
+
+    /// Deletes several conversations from this computer only.
+    pub(super) fn delete_conversations(mut self: Pin<&mut Self>, engine: Arc<Engine>, thread_ids: Vec<i64>) {
+        if thread_ids.is_empty() {
+            return;
+        }
+        let selected = self.areas.messages.selection();
+        match engine.messaging().delete_conversations(thread_ids.clone()) {
+            Ok(()) => {
+                if selected.is_some_and(|t| thread_ids.contains(&t)) {
+                    self.as_mut().set_detail(None);
+                }
+                self.as_mut().reload_state();
+                self.as_mut().reload_snapshot();
+            }
+            Err(e) => self.as_mut().show_failure(Failure::feature("Conversations Not Deleted", &e)),
+        }
+    }
+
     /// Chooses the SIM the shown conversation sends from.
     pub(super) fn select_subscription(mut self: Pin<&mut Self>, engine: Arc<Engine>, subscription_id: i64) {
         let Some(thread_id) = self.areas.messages.selection() else { return };

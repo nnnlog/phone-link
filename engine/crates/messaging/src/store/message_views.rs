@@ -14,11 +14,13 @@ pub struct StoredSms {
 }
 
 pub fn sms_in_thread(c: &Connection, thread_id: i64) -> rusqlite::Result<Vec<StoredSms>> {
+    let after = super::deleted::cutoff(c, thread_id)?;
     let mut stmt = c.prepare(
         "SELECT id, checksum, thread_id, timestamp_ms, from_address, to_address, body, subject, mailbox, phone_read,
-                subscription_id, group_id, pc_read FROM sms WHERE thread_id = ?1 ORDER BY timestamp_ms, id",
+                subscription_id, group_id, pc_read FROM sms WHERE thread_id = ?1 AND timestamp_ms > ?2
+                ORDER BY timestamp_ms, id",
     )?;
-    stmt.query_map([thread_id], |r| {
+    stmt.query_map(rusqlite::params![thread_id, after], |r| {
         Ok(StoredSms {
             row: SmsRow {
                 id: r.get(0)?,
@@ -161,9 +163,11 @@ pub fn shown_parts(c: &Connection, message_id: i64) -> rusqlite::Result<Vec<Show
 
 /// The MMS of a thread with their parts without bytes, oldest first.
 pub fn shown_mms_in_thread(c: &Connection, thread_id: i64) -> rusqlite::Result<Vec<ShownMms>> {
-    let mut stmt =
-        c.prepare(&format!("SELECT {MMS_COLUMNS} FROM mms WHERE thread_id = ?1 ORDER BY timestamp_ms, id"))?;
-    let mut rows = stmt.query([thread_id])?;
+    let after = super::deleted::cutoff(c, thread_id)?;
+    let mut stmt = c.prepare(&format!(
+        "SELECT {MMS_COLUMNS} FROM mms WHERE thread_id = ?1 AND timestamp_ms > ?2 ORDER BY timestamp_ms, id"
+    ))?;
+    let mut rows = stmt.query(rusqlite::params![thread_id, after])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
@@ -225,10 +229,12 @@ pub(super) const RCS_COMMON_COLUMNS: &str = "id, checksum, thread_id, timestamp_
                                   user_action_required";
 
 pub fn rcs_chats_in(c: &Connection, rcs_conversation_id: i64) -> rusqlite::Result<Vec<StoredRcsChat>> {
+    let after = super::deleted::rcs_cutoff(c, rcs_conversation_id)?;
     let mut stmt = c.prepare(&format!(
-        "SELECT {RCS_COMMON_COLUMNS}, body, pc_read FROM rcs_chat WHERE thread_id = ?1 ORDER BY timestamp_ms, id"
+        "SELECT {RCS_COMMON_COLUMNS}, body, pc_read FROM rcs_chat
+         WHERE thread_id = ?1 AND timestamp_ms > ?2 ORDER BY timestamp_ms, id"
     ))?;
-    stmt.query_map([rcs_conversation_id], |r| {
+    stmt.query_map(rusqlite::params![rcs_conversation_id, after], |r| {
         Ok(StoredRcsChat { row: RcsChatRow { common: rcs_common(r)?, body: r.get(13)? }, pc_read: r.get(14)? })
     })?
     .collect()
@@ -267,11 +273,12 @@ pub struct ShownRcsFile {
 
 /// The file transfers of an RCS conversation without their bytes, oldest first.
 pub fn shown_rcs_files_in(c: &Connection, rcs_conversation_id: i64) -> rusqlite::Result<Vec<ShownRcsFile>> {
+    let after = super::deleted::rcs_cutoff(c, rcs_conversation_id)?;
     let mut stmt = c.prepare(&format!(
         "SELECT {RCS_COMMON_COLUMNS}, file_name, file_size, bytes IS NOT NULL, pc_read FROM rcs_file_transfer
-         WHERE thread_id = ?1 ORDER BY timestamp_ms, id"
+         WHERE thread_id = ?1 AND timestamp_ms > ?2 ORDER BY timestamp_ms, id"
     ))?;
-    stmt.query_map([rcs_conversation_id], |r| {
+    stmt.query_map(rusqlite::params![rcs_conversation_id, after], |r| {
         Ok(ShownRcsFile {
             common: rcs_common(r)?,
             file_name: r.get(13)?,

@@ -695,6 +695,21 @@ impl MessagingApi {
         self.run(|f| f.set_conversation_flags(thread_id, muted, hidden))
     }
 
+    /// Asks the phone for a fresh messaging sync now.
+    pub fn refresh_now(&self) -> Result<(), FeatureApiError> {
+        self.run(|f| f.refresh_now())
+    }
+
+    /// Deletes a conversation from this computer only; the phone keeps its copy.
+    pub fn delete_conversation(&self, thread_id: i64) -> Result<(), FeatureApiError> {
+        self.run(|f| f.delete_conversation(thread_id))
+    }
+
+    /// Deletes several conversations from this computer only; the phone keeps its copies.
+    pub fn delete_conversations(&self, thread_ids: Vec<i64>) -> Result<(), FeatureApiError> {
+        self.run(|f| f.delete_conversations(&thread_ids))
+    }
+
     /// The SIM a conversation sends from; `None` returns to the default.
     pub fn select_subscription(&self, thread_id: i64, subscription_id: Option<i64>) -> Result<(), FeatureApiError> {
         self.run(|f| f.select_subscription(thread_id, subscription_id))

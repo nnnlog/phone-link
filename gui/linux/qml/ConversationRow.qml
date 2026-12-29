@@ -14,6 +14,8 @@ AbstractButton {
     property bool unread: false
     property bool muted: false
     property bool selected: false
+    property bool selecting: false
+    property bool marked: false
     // The picture before the text (40 px).
     property alias leading: picture.data
 
@@ -48,6 +50,24 @@ AbstractButton {
 
     contentItem: RowLayout {
         spacing: 8
+
+        Rectangle {
+            visible: row.selecting
+            Layout.preferredWidth: 18
+            Layout.preferredHeight: 18
+            radius: 9
+            color: row.marked ? Theme.accent : "transparent"
+            border.width: 1.5
+            border.color: row.marked ? Theme.accent : Theme.fieldBorder
+
+            Icon {
+                visible: row.marked
+                anchors.centerIn: parent
+                name: "checkmark"
+                size: 12
+                color: "white"
+            }
+        }
 
         Rectangle {
             Layout.preferredWidth: 7

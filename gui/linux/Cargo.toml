@@ -156,7 +156,7 @@ assets = [
 fuse3 = "*"
 "libc.so.6(GLIBC_2.35)(64bit)" = "*"
 pulseaudio-libs = "*"
-sbc = "*"
+libsbc = "*"
 qt6-qtbase-gui = ">= 6.4"
 qt6-qtdeclarative = ">= 6.4"
 qt6-qt5compat = ">= 6.4"

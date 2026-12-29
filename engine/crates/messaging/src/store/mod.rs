@@ -10,6 +10,7 @@ use rusqlite::{Connection, params};
 mod anchors;
 mod attributes;
 mod conversation_views;
+mod deleted;
 mod delta;
 mod message_views;
 mod participants;
@@ -25,6 +26,7 @@ pub use conversation_views::{
     all_rcs_conversations, conversation, conversation_counts, last_message_subscription, latest_message,
     mark_read_on_pc, rcs_conversation, rcs_conversations_for, unified_thread_of_rcs,
 };
+pub use deleted::{cutoff as deleted_cutoff, delete_conversation, deleted_at, deleted_at_message};
 pub use delta::{Table, delete_rows, delta, mark_phone_read_except};
 pub use message_views::{
     ShownMms, ShownPart, ShownRcsFile, StoredRcsChat, StoredSms, mms_by_id, mms_part, mms_part_bytes, rcs_chats_in,
@@ -49,7 +51,8 @@ pub use rows::{
 };
 
 /// The schema, one migration per entry (`user_version` counts them).
-pub const MIGRATIONS: &[&str] = &["
+pub const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE phone_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     capabilities INTEGER,
@@ -201,7 +204,13 @@ CREATE TABLE conversation_attr (
     hidden INTEGER NOT NULL DEFAULT 0,
     selected_subscription INTEGER
 );
-"];
+",
+    "CREATE TABLE deleted_conversation (
+    thread_id INTEGER PRIMARY KEY,
+    deleted_at_ms INTEGER NOT NULL
+);
+",
+];
 
 fn to_json(list: &[String]) -> String {
     serde_json::to_string(list).expect("a string list serializes")

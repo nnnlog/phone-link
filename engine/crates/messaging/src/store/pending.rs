@@ -185,6 +185,22 @@ pub fn delete_pending_sends(c: &Connection, ids: &[i64]) -> rusqlite::Result<Vec
     Ok(deleted)
 }
 
+/// Deletes the pending sends shown under conversation `thread_id`, with their parts.
+///
+/// An RCS notification reply stores its RCS conversation id in `thread_id`, not the fallback id the
+/// conversation shows under, so it is matched through the RCS conversation table.
+pub(crate) fn delete_pending_sends_in_thread(c: &Connection, thread_id: i64) -> rusqlite::Result<()> {
+    let rcs_reply = SendOrigin::RcsNotificationReply.code();
+    let matched = "(origin != ?2 AND thread_id = ?1)
+        OR (origin = ?2 AND thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1))";
+    c.execute(
+        &format!("DELETE FROM pending_send_part WHERE send_id IN (SELECT id FROM pending_send WHERE {matched})"),
+        params![thread_id, rcs_reply],
+    )?;
+    c.execute(&format!("DELETE FROM pending_send WHERE {matched}"), params![thread_id, rcs_reply])?;
+    Ok(())
+}
+
 pub(super) fn pending_from_row(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingSend> {
     let id: i64 = r.get(0)?;
     let mut stmt =

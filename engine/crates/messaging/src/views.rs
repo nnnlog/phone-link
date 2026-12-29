@@ -368,7 +368,10 @@ fn conversation_rows(c: &Connection, phone_country: Option<&str>) -> rusqlite::R
 
     let mut out = Vec::new();
     for t in threads {
-        out.push(conversation_row(c, t, &subscriptions, phone_country)?);
+        let row = conversation_row(c, t, &subscriptions, phone_country)?;
+        if !store::deleted_at_message(c, t, row.counts.latest_ms)? {
+            out.push(row);
+        }
     }
     Ok(out)
 }
@@ -441,8 +444,9 @@ fn thread_rows(c: &Connection, thread_id: i64) -> rusqlite::Result<ThreadRows> {
     }
 
     let mut sends = Vec::new();
+    let after = store::deleted_cutoff(c, thread_id)?;
     for s in store::listed_sends(c)? {
-        if store::shown_thread(c, s.thread_id, s.origin)? == Some(thread_id) {
+        if s.created_ms > after && store::shown_thread(c, s.thread_id, s.origin)? == Some(thread_id) {
             sends.push(s);
         }
     }

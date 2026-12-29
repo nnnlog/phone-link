@@ -101,14 +101,16 @@ pub(super) const RCS_NOT_EVENT: &str = "rcs_message_type NOT BETWEEN 1 AND 8";
 
 pub fn conversation_counts(c: &Connection, thread_id: i64) -> rusqlite::Result<ConversationCounts> {
     let _ = (rcs_message_type::FIRST_GROUP_EVENT, rcs_message_type::LAST_SHOWN_GROUP_EVENT);
+    let after = super::deleted::cutoff(c, thread_id)?;
     let sql = format!(
         "WITH rows (timestamp_ms, mailbox, phone_read, pc_read) AS (
-            SELECT timestamp_ms, mailbox, phone_read, pc_read FROM sms WHERE thread_id = ?1
-            UNION ALL SELECT timestamp_ms, mailbox, phone_read, pc_read FROM mms WHERE thread_id = ?1
+            SELECT timestamp_ms, mailbox, phone_read, pc_read FROM sms WHERE thread_id = ?1 AND timestamp_ms > ?2
+            UNION ALL SELECT timestamp_ms, mailbox, phone_read, pc_read FROM mms WHERE thread_id = ?1 AND timestamp_ms > ?2
             UNION ALL SELECT timestamp_ms, mailbox, phone_read, pc_read FROM rcs_chat
                 WHERE {RCS_NOT_EVENT} AND thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1)
+                AND timestamp_ms > ?2
             UNION ALL SELECT timestamp_ms, mailbox, phone_read, pc_read FROM rcs_file_transfer
-                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1))
+                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1) AND timestamp_ms > ?2)
          SELECT
             COALESCE(SUM(mailbox = {inbox} AND phone_read = 0 AND pc_read = 0), 0),
             COALESCE(SUM(phone_read = 0), 0),
@@ -119,7 +121,7 @@ pub fn conversation_counts(c: &Connection, thread_id: i64) -> rusqlite::Result<C
         sent = mailbox::SENT,
     );
 
-    c.query_row(&sql, [thread_id], |r| {
+    c.query_row(&sql, rusqlite::params![thread_id, after], |r| {
         Ok(ConversationCounts {
             pc_unread: r.get(0)?,
             phone_unread: r.get(1)?,
@@ -158,15 +160,19 @@ pub struct LatestMessage {
 /// Ties
 /// on the time go to the higher id, as the view orders them.
 pub fn latest_message(c: &Connection, thread_id: i64) -> rusqlite::Result<Option<LatestMessage>> {
+    let after = super::deleted::cutoff(c, thread_id)?;
     let sql = format!(
         "WITH rows (timestamp_ms, kind, id, mailbox, from_address, body) AS (
             SELECT timestamp_ms, 0, id, mailbox, from_address, body FROM sms
-                WHERE thread_id = ?1 AND (group_id = {none} OR group_id = id)
-            UNION ALL SELECT timestamp_ms, 1, id, mailbox, from_address, '' FROM mms WHERE thread_id = ?1
+                WHERE thread_id = ?1 AND timestamp_ms > ?2 AND (group_id = {none} OR group_id = id)
+            UNION ALL SELECT timestamp_ms, 1, id, mailbox, from_address, '' FROM mms
+                WHERE thread_id = ?1 AND timestamp_ms > ?2
             UNION ALL SELECT timestamp_ms, 2, id, mailbox, from_address, body FROM rcs_chat
                 WHERE {RCS_NOT_EVENT} AND thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1)
+                AND timestamp_ms > ?2
             UNION ALL SELECT timestamp_ms, 3, id, mailbox, from_address, '' FROM rcs_file_transfer
-                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1))
+                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1)
+                AND timestamp_ms > ?2)
          SELECT kind, id, mailbox, from_address, body FROM rows
          WHERE mailbox IN ({inbox}, {sent})
          ORDER BY timestamp_ms DESC, id DESC
@@ -177,7 +183,7 @@ pub fn latest_message(c: &Connection, thread_id: i64) -> rusqlite::Result<Option
     );
 
     let mut stmt = c.prepare(&sql)?;
-    let mut rows = stmt.query([thread_id])?;
+    let mut rows = stmt.query(rusqlite::params![thread_id, after])?;
     let Some(r) = rows.next()? else { return Ok(None) };
 
     let kind: i64 = r.get(0)?;
@@ -210,16 +216,17 @@ pub fn mark_read_on_pc(c: &Connection, thread_id: i64) -> rusqlite::Result<()> {
 
 /// The latest message's subscription in the conversation shown under `thread_id`.
 pub fn last_message_subscription(c: &Connection, thread_id: i64) -> rusqlite::Result<Option<i64>> {
+    let after = super::deleted::cutoff(c, thread_id)?;
     c.query_row(
         "SELECT subscription_id FROM (
-            SELECT timestamp_ms, id, subscription_id FROM sms WHERE thread_id = ?1
-            UNION ALL SELECT timestamp_ms, id, subscription_id FROM mms WHERE thread_id = ?1
+            SELECT timestamp_ms, id, subscription_id FROM sms WHERE thread_id = ?1 AND timestamp_ms > ?2
+            UNION ALL SELECT timestamp_ms, id, subscription_id FROM mms WHERE thread_id = ?1 AND timestamp_ms > ?2
             UNION ALL SELECT timestamp_ms, id, subscription_id FROM rcs_chat
-                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1)
+                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1) AND timestamp_ms > ?2
             UNION ALL SELECT timestamp_ms, id, subscription_id FROM rcs_file_transfer
-                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1))
+                WHERE thread_id IN (SELECT id FROM rcs_conversation WHERE fallback_id = ?1) AND timestamp_ms > ?2)
          ORDER BY timestamp_ms DESC, id DESC LIMIT 1",
-        [thread_id],
+        rusqlite::params![thread_id, after],
         |r| r.get(0),
     )
     .optional()

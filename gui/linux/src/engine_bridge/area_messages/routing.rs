@@ -8,7 +8,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use super::arguments::{Compose, DroppedImage, Flag, ListItem, SavePart, Setting, parse, strings};
-use super::refresh::LIST;
+use super::refresh::{DETAIL, LIST};
 use super::reload::not_started;
 use super::view_json::settings_json;
 use crate::engine_bridge::EngineBridge;
@@ -165,6 +165,14 @@ impl EngineBridge {
         match name {
             "messages.turnOn" => self.turn_on_messages(engine),
             "messages.requestPermission" => self.request_permission(engine),
+            "messages.syncNow" => match engine.messaging().refresh_now() {
+                Ok(()) => {
+                    self.as_mut().reload_state();
+                    self.mark(LIST | DETAIL);
+                }
+                Err(e) if not_started(&e) => {}
+                Err(e) => self.as_mut().show_failure(Failure::feature("Couldn't Refresh Messages", &e)),
+            },
             "messages.setMuted" | "messages.setHidden" => {
                 if let Some(flag) = parse(name, arg, Flag::read) {
                     if name == "messages.setMuted" {
@@ -174,6 +182,14 @@ impl EngineBridge {
                     }
                 }
             }
+            "messages.deleteConversation" => match arg.parse::<i64>() {
+                Ok(thread_id) => self.delete_conversation(engine, thread_id),
+                Err(e) => warn!(%arg, error = %e, "messages.deleteConversation takes a thread id"),
+            },
+            "messages.deleteConversations" => match serde_json::from_str::<Vec<i64>>(arg) {
+                Ok(thread_ids) => self.delete_conversations(engine, thread_ids),
+                Err(e) => warn!(%arg, error = %e, "messages.deleteConversations takes a JSON array of thread ids"),
+            },
             "messages.selectSim" => match arg.parse::<i64>() {
                 Ok(id) => self.select_subscription(engine, id),
                 Err(e) => warn!(%arg, error = %e, "messages.selectSim takes a subscription id"),

@@ -384,6 +384,16 @@ Rectangle {
 
                         IconButton {
                             Layout.alignment: Qt.AlignTop
+                            iconName: "refresh"
+                            label: L10n.t("Refresh")
+                            onClicked: {
+                                EngineBridge.perform("app.refresh", "")
+                                EngineBridge.perform("messages.syncNow", "")
+                            }
+                        }
+
+                        IconButton {
+                            Layout.alignment: Qt.AlignTop
                             iconName: "gear"
                             label: L10n.t("Settings")
                             onClicked: sidebar.settingsRequested()

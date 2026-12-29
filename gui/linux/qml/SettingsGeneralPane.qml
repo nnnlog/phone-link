@@ -102,6 +102,34 @@ SettingsPane {
     SettingsSection {
         title: L10n.t("Appearance")
 
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
+                Layout.fillWidth: true
+                text: L10n.t("Color scheme")
+                color: Theme.text
+                font.pixelSize: Theme.bodySize
+                wrapMode: Text.Wrap
+            }
+
+            Repeater {
+                model: [
+                    { value: "system", label: L10n.t("System") },
+                    { value: "light", label: L10n.t("Light") },
+                    { value: "dark", label: L10n.t("Dark") }
+                ]
+
+                delegate: PillButton {
+                    required property var modelData
+                    text: modelData.label
+                    prominent: Preferences.colorScheme === modelData.value
+                    onClicked: Preferences.colorScheme = modelData.value
+                }
+            }
+        }
+
         MacSwitch {
             Layout.fillWidth: true
             text: L10n.t("Use phone wallpaper as sidebar background")

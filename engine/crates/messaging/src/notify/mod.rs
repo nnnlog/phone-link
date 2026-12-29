@@ -99,10 +99,10 @@ fn region_of(subscriptions: &[SubscriptionRow], id: i64) -> Option<String> {
     subscriptions.iter().find(|s| s.id == id).map(|s| s.country_iso.clone()).filter(|c| !c.is_empty())
 }
 
-/// Not muted or hidden.
-fn shown(c: &Connection, thread: i64) -> rusqlite::Result<bool> {
+/// Not muted, hidden or deleted locally for a message at `timestamp_ms`.
+fn shown(c: &Connection, thread: i64, timestamp_ms: i64) -> rusqlite::Result<bool> {
     let a = store::conversation_attr(c, thread)?;
-    Ok(!a.muted && !a.hidden)
+    Ok(!a.muted && !a.hidden && !store::deleted_at_message(c, thread, timestamp_ms)?)
 }
 
 /// The rows of `item` that pass the per-row conditions (called after the item's rows are stored).
@@ -166,7 +166,7 @@ impl Scan<'_> {
                 continue;
             }
 
-            if shown(c, r.thread_id)? {
+            if shown(c, r.thread_id, r.timestamp_ms)? {
                 out.push(Candidate {
                     kind: Kind::Sms,
                     id: r.id,
@@ -194,7 +194,7 @@ impl Scan<'_> {
             if stored.parts.is_empty() || stored.row.from_address.is_empty() {
                 continue;
             }
-            if store::conversation(c, r.thread_id)?.is_none() || !shown(c, r.thread_id)? {
+            if store::conversation(c, r.thread_id)?.is_none() || !shown(c, r.thread_id, r.timestamp_ms)? {
                 continue;
             }
 
@@ -234,7 +234,7 @@ impl Scan<'_> {
                 continue;
             }
             let Some((shown_thread, can_reply)) = self.rcs_reply(m.thread_id)? else { continue };
-            if shown(self.c, shown_thread)? {
+            if shown(self.c, shown_thread, m.timestamp_ms)? {
                 out.push(Candidate {
                     kind: Kind::RcsChat,
                     id: m.id,
@@ -260,7 +260,7 @@ impl Scan<'_> {
                 continue;
             }
             let Some((shown_thread, can_reply)) = self.rcs_reply(m.thread_id)? else { continue };
-            if shown(self.c, shown_thread)? {
+            if shown(self.c, shown_thread, m.timestamp_ms)? {
                 let image = (families(&m.content_type) == FileFamily::Image).then(|| r.bytes.clone()).flatten();
                 out.push(Candidate {
                     kind: Kind::RcsFileTransfer,
