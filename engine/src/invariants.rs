@@ -26,16 +26,25 @@ fn configuration_defaults_are_unchanged() {
     let config = crate::config::EngineConfig::default();
     let production = crate::config::EngineConfig::production();
     let dump = format!("default:\n{config:#?}\n\nproduction:\n{production:#?}\n");
-    check_golden("config.txt", &with_home_as_placeholder(&dump));
+    check_golden("config.txt", &with_placeholders(&dump));
 }
 
-/// Writes the home folder in `dump` as `$HOME`, because the defaults derive the received-files folder
-/// from it and the golden file must match on any machine.
-fn with_home_as_placeholder(dump: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() => dump.replace(&format!("\"{home}/"), "\"$HOME/"),
-        _ => dump.to_owned(),
+/// Writes the home and temp folders in `dump` as `$HOME` and `$TMPDIR`, because the defaults derive the
+/// received-files folder from them and the golden file must match on any machine.
+fn with_placeholders(dump: &str) -> String {
+    let mut out = dump.to_owned();
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            out = out.replace(&format!("\"{home}/"), "\"$HOME/");
+        }
     }
+    let temp = std::env::temp_dir();
+    let temp = temp.to_string_lossy();
+    let temp = temp.trim_end_matches('/');
+    if !temp.is_empty() {
+        out = out.replace(&format!("\"{temp}/"), "\"$TMPDIR/");
+    }
+    out
 }
 
 #[test]
