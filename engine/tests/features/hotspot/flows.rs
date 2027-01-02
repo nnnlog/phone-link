@@ -390,6 +390,15 @@ async fn a_transport_failure_on_the_last_attempt_is_unreachable() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_unreachable_phone_is_not_retried() {
+    let world = set_up_world();
+    world.bluetooth.open_failures.lock().unwrap().extend([RfcommError::Unreachable, RfcommError::Unreachable]);
+
+    assert!(matches!(world.hotspot.connect(&phone()).await, Err(HotspotFailure::Unreachable(_))));
+    assert_eq!(world.bluetooth.opened.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_silent_phone_is_not_retried() {
     let world = set_up_world();
     // The channel opens; the phone never answers.

@@ -525,6 +525,7 @@ fn attempt_once(
         bluetooth.rfcomm_open(address.to_string(), wire::SERVICE_UUID.to_string(), lookup_ms).map_err(|e| match e {
             RfcommError::Unexpected { message } => AttemptFailure::Fatal(HotspotFailure::Internal(message)),
             RfcommError::ServiceNotFound => AttemptFailure::NoService,
+            RfcommError::Unreachable => AttemptFailure::Fatal(HotspotFailure::Unreachable(e.to_string())),
             other => AttemptFailure::Retry(other.to_string()),
         })?;
 
