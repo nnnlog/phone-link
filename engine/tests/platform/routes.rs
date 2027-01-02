@@ -641,11 +641,11 @@ async fn initialize_preference(w: &World) -> i32 {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_initialize_offers_every_attempt_to_a_phone_that_advertised_the_nano_transport_preference() {
+async fn the_initialize_sends_zero_transport_preference_so_the_phone_answers_offers() {
     let w = world();
     w.connect_phone().await;
     settle().await;
-    assert_eq!(initialize_preference(&w).await, 0b1111, "Ip | IceLocal | IceStun | IceTurn");
+    assert_eq!(initialize_preference(&w).await, 0);
 }
 
 #[tokio::test(start_paused = true)]
