@@ -36,10 +36,20 @@ fn data(frame_id: u32, flags: u32, total: u32, offset: u32, bytes: &[u8]) -> Vec
 #[test]
 fn format_choice() {
     let f = |w, h, c| VideoFormat { fps: 30, width: w, height: h, codec: c, rgb: None };
+    let f60 = |w, h, c| VideoFormat { fps: 60, width: w, height: h, codec: c, rgb: None };
 
-    assert_eq!(choose_format(&[f(1080, 2400, 0)]), f(1080, 2400, 0));
-    assert_eq!(choose_format(&[f(640, 480, 0), f(320, 240, 0)]), f(320, 240, 0));
-    assert_eq!(choose_format(&[f(1920, 1080, 0), f(1280, 720, 1)]), f(1280, 720, 1), "codec orders first");
+    assert_eq!(choose_format(&[f(1080, 2400, 0)]), VideoFormat::FALLBACK, "over 1920x1080 falls back to 720p H.264");
+    assert_eq!(choose_format(&[f(3840, 2160, 0), f(1920, 1080, 0), f(1280, 720, 0)]), f(1920, 1080, 0));
+    assert_eq!(choose_format(&[f(1080, 1920, 0), f(720, 1280, 0)]), f(1080, 1920, 0), "portrait 1080p fits");
+    assert_eq!(choose_format(&[f(1920, 1080, 0), f(1280, 720, 1)]), f(1920, 1080, 0), "H.264 preferred over H.265");
+    assert_eq!(choose_format(&[f(1920, 1080, 1)]), VideoFormat::FALLBACK, "H.265 only falls back to H.264");
+    assert_eq!(choose_format(&[f(640, 480, 0), f(320, 240, 0)]), f(640, 480, 0));
+    assert_eq!(choose_format(&[f(1920, 1080, 0), f60(1280, 720, 0)]), f60(1280, 720, 0), "60 fps wins within bounds");
+    assert_eq!(
+        choose_format_within(&[f(1920, 1080, 0), f(1280, 720, 0)], MAX_LONG_EDGE_720P, MAX_SHORT_EDGE_720P),
+        f(1280, 720, 0),
+        "720p profile for slower Wi-Fi"
+    );
     assert_eq!(choose_format(&[]), VideoFormat::FALLBACK);
 }
 
@@ -49,7 +59,7 @@ fn sequence_start_frames_and_loss() {
     c.start();
     assert!(c.take_output().is_empty(), "remembered until the handshake");
 
-    let phone_format = VideoFormat { fps: 30, width: 1080, height: 2400, codec: 0, rgb: None };
+    let phone_format = VideoFormat { fps: 30, width: 1080, height: 1920, codec: 0, rgb: None };
     c.on_packet(&server_handshake(&[phone_format]));
     let out = c.take_output();
     assert_eq!(out.len(), 2);
@@ -283,7 +293,7 @@ fn wrong_version_fails_and_generations() {
 /// until `StartStream` comes again.
 #[test]
 fn a_handshake_while_streaming_starts_the_stream_again() {
-    let phone_format = VideoFormat { fps: 30, width: 1080, height: 2400, codec: 0, rgb: None };
+    let phone_format = VideoFormat { fps: 30, width: 1080, height: 1920, codec: 0, rgb: None };
     let mut c = VideoCore::new();
     c.on_packet(&server_handshake(&[phone_format]));
     c.start();
@@ -302,7 +312,7 @@ fn a_handshake_while_streaming_starts_the_stream_again() {
 
     let mut hs = vec![2, 0, 0, 0, 1, 0, 0, 0, 20, 0, 0, 0];
     hs.extend_from_slice(&c.expected.to_le_bytes());
-    hs.extend_from_slice(&[30, 0, 0, 0, 0x38, 4, 0, 0, 0x60, 9, 0, 0, 0, 0, 0, 0]);
+    hs.extend_from_slice(&[30, 0, 0, 0, 0x38, 4, 0, 0, 0x80, 7, 0, 0, 0, 0, 0, 0]);
     assert_eq!(out[0].1, hs, "ClientHandshake in the new generation");
     assert_eq!(out[1], (SendMode::ReliableFence, vec![3, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 0x30, 0, 0, 0]));
 }
