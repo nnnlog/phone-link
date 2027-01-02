@@ -52,17 +52,16 @@ pub mod device_transport {
     pub const ICE_TURN: i32 = 3;
 }
 
-/// `cs_initialize_message.transport_preference` flags.
+/// `cs_initialize_message.transport_preference`.
 pub mod transport_preference {
-    pub const IP: i32 = 1;
-    pub const ICE_LOCAL: i32 = 2;
-    pub const ICE_STUN: i32 = 4;
-    pub const ICE_TURN: i32 = 8;
-
-    /// What the PC sends: the device-connection path's attempts to a phone whose validation recorded
-    /// `NANO_TRANSPORT_PREFERENCE`, else none.
-    pub fn for_partner(handle: &phonelink_transport::platform::ContextHandle) -> i32 {
-        if handle.partner_has_nano_transport_preference() { IP | ICE_LOCAL | ICE_STUN | ICE_TURN } else { 0 }
+    /// Always sends `0` for `transport_preference`.
+    ///
+    /// Stock Android Link to Windows acknowledges `CsInitializeMessage` and `CsConnectionInfo`
+    /// with `processStatus: Success` when `transport_preference` is `15` (`0b1111`), yet never
+    /// answers any offer; `0` causes it to answer immediately. Actual attempts are still
+    /// controlled by [`device_attempts`].
+    pub fn for_partner(_handle: &phonelink_transport::platform::ContextHandle) -> i32 {
+        0
     }
 }
 
