@@ -81,10 +81,6 @@ impl VideoFormat {
     /// What the PC asks for when the phone advertises nothing.
     pub const FALLBACK: VideoFormat = VideoFormat { fps: 30, width: 1280, height: 720, codec: codec::H264, rgb: None };
 
-    fn order_key(&self) -> (u32, u32, u32, u32) {
-        (self.codec, self.fps, self.height, self.width)
-    }
-
     pub fn encode(&self, out: &mut Vec<u8>) {
         for v in [self.fps, self.width, self.height, self.codec] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -117,19 +113,40 @@ impl VideoFormat {
     }
 }
 
-/// The PC's choice: from the greatest advertised format down, the first of at least 1280×720; else
-/// the smallest; nothing advertised → 1280×720, 30 fps, H.264.
-pub fn choose_format(advertised: &[VideoFormat]) -> VideoFormat {
-    let mut sorted: Vec<VideoFormat> = advertised.iter().copied().filter(|f| f.width != 0 && f.height != 0).collect();
-    sorted.sort_by_key(VideoFormat::order_key);
+/// Resolution bounds for negotiated H.264 formats (orientation-agnostic long/short edges).
+pub const MAX_LONG_EDGE_1080P: u32 = 1920;
+pub const MAX_SHORT_EDGE_1080P: u32 = 1080;
+pub const MAX_LONG_EDGE_720P: u32 = 1280;
+pub const MAX_SHORT_EDGE_720P: u32 = 720;
 
-    sorted
+fn fits_bounds(f: &VideoFormat, max_long: u32, max_short: u32) -> bool {
+    let long = f.width.max(f.height);
+    let short = f.width.min(f.height);
+    long <= max_long && short <= max_short
+}
+
+fn meets_720p(f: &VideoFormat) -> bool {
+    f.width.max(f.height) >= MAX_LONG_EDGE_720P && f.width.min(f.height) >= MAX_SHORT_EDGE_720P
+}
+
+/// Chooses the best advertised H.264 format within `(max_long, max_short)`.
+///
+/// Prefers the highest frame rate and resolution of at least 1280×720 (orientation-agnostic), else
+/// the highest H.264 format within bounds, or [`VideoFormat::FALLBACK`] when none matches.
+pub fn choose_format_within(advertised: &[VideoFormat], max_long: u32, max_short: u32) -> VideoFormat {
+    let mut h264: Vec<VideoFormat> = advertised
         .iter()
-        .rev()
-        .find(|f| f.width >= 1280 && f.height >= 720)
-        .or_else(|| sorted.first())
         .copied()
-        .unwrap_or(VideoFormat::FALLBACK)
+        .filter(|f| f.codec == codec::H264 && f.width != 0 && f.height != 0 && fits_bounds(f, max_long, max_short))
+        .collect();
+    h264.sort_by_key(|f| (f.fps, f.width.saturating_mul(f.height), f.height, f.width));
+
+    h264.iter().rev().find(|f| meets_720p(f)).or_else(|| h264.last()).copied().unwrap_or(VideoFormat::FALLBACK)
+}
+
+/// The PC's default choice: H.264 up to 1920×1080 (with 1280×720 fallback).
+pub fn choose_format(advertised: &[VideoFormat]) -> VideoFormat {
+    choose_format_within(advertised, MAX_LONG_EDGE_1080P, MAX_SHORT_EDGE_1080P)
 }
 
 /// The phone's `ServerHandshake`.
