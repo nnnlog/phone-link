@@ -19,22 +19,43 @@ fn packet(seq: u16) -> RtpPacket {
 #[test]
 fn protect_unprotect() {
     let master = MasterKey { key: [1; 16], salt: [2; 14] };
-    let (mut a, mut b) = (SrtpSession::new(&master), SrtpSession::new(&master));
+    let (mut pc, mut phone) = (SrtpSession::new(&master), SrtpSession::new_phone(&master));
 
-    let wire = a.protect(&packet(0xBEEF));
+    let wire = pc.protect(&packet(0xBEEF));
     assert_eq!(wire.len(), OVERHEAD + 2);
-    assert_eq!(&wire[..4], &[0x80, 0x23, 0, 0], "first index is 0 and the wire SEQ is the index");
-    assert_eq!(b.unprotect(&wire).unwrap(), packet(0xBEEF));
-    assert_eq!(b.unprotect(&wire), Err(SrtpError::Replay));
+    assert_eq!(&wire[0..4], &[0x80, 0x23, 0, 0], "first index is 0 and the wire SEQ is the index");
+    assert_eq!(
+        &wire[8..12],
+        &(3u32 | PC_SSRC_DIRECTION_BIT).to_be_bytes(),
+        "the PC marks its direction in the upper half of the SSRC"
+    );
+    assert_eq!(phone.unprotect(&wire).unwrap(), RtpPacket { ssrc: 3 | PC_SSRC_DIRECTION_BIT, ..packet(0xBEEF) });
+    assert_eq!(phone.unprotect(&wire), Err(SrtpError::Replay));
 
-    let mut tampered = a.protect(&packet(1));
+    let mut tampered = pc.protect(&packet(1));
     tampered[13] ^= 1;
-    assert_eq!(b.unprotect(&tampered), Err(SrtpError::Authentication));
+    assert_eq!(phone.unprotect(&tampered), Err(SrtpError::Authentication));
 
-    // The shared key and salt give both directions the same nonces: b's first packet uses index 0 too.
-    let back = b.protect(&packet(9));
-    assert_eq!(&back[2..4], &[0, 0]);
-    assert_eq!(a.unprotect(&back).unwrap().sequence, 9);
+    // The phone leaves the direction bit clear; its index 0 uses the shared key and salt.
+    let back = phone.protect(&packet(9));
+    assert_eq!(back[2..4], [0, 0]);
+    assert_eq!(&back[8..12], &3u32.to_be_bytes());
+    assert_eq!(pc.unprotect(&back).unwrap(), packet(9));
+}
+
+#[test]
+fn directions_do_not_share_nonces() {
+    let master = MasterKey { key: [5; 16], salt: [6; 14] };
+    let (mut pc, mut phone) = (SrtpSession::new(&master), SrtpSession::new_phone(&master));
+
+    let from_pc = pc.protect(&packet(7));
+    let from_phone = phone.protect(&packet(7));
+
+    assert_eq!(from_pc[2..4], from_phone[2..4], "both directions start at index 0");
+    assert_ne!(from_pc[8..12], from_phone[8..12], "the SSRC direction bit separates them");
+    assert_ne!(from_pc[12..], from_phone[12..], "same plaintext and index still use different nonces");
+    assert_eq!(phone.unprotect(&from_pc).unwrap(), RtpPacket { ssrc: 3 | PC_SSRC_DIRECTION_BIT, ..packet(7) });
+    assert_eq!(pc.unprotect(&from_phone).unwrap(), packet(7));
 }
 
 #[test]

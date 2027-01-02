@@ -262,7 +262,7 @@ impl Server {
                 Mode::IpSrtp => self.key.clone(),
                 Mode::IceSrtp => self.offer_key.lock().unwrap().clone().expect("the answer was built"),
             };
-            self.srtp = Some(SrtpSession::new(&key));
+            self.srtp = Some(SrtpSession::new_phone(&key));
         }
 
         if self.pc.is_none() {
